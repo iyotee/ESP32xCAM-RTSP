@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <esp32-hal-log.h>
+#include <string_view>
 
 #include "board_pins.h"
 #include "config.h"
@@ -21,6 +22,7 @@ int gTiltPin = cfg::kTiltServoPin;
 bool gStreamAuth = false;
 String gUser = "admin";
 String gPass;
+ImageCtl gImage;
 
 constexpr size_t kMaxUserLen = 24;
 constexpr size_t kMaxPassLen = 48;
@@ -41,6 +43,19 @@ void save() {
   prefs.putBool("auth", gStreamAuth);
   prefs.putString("user", gUser);
   prefs.putString("pass", gPass);
+  prefs.putUChar("flip", uint8_t(gImage.flipV | (gImage.flipH << 1)));
+  prefs.putChar("bri", gImage.brightness);
+  prefs.putChar("con", gImage.contrast);
+  prefs.putChar("sat", gImage.saturation);
+  prefs.putChar("shr", gImage.sharpness);
+  prefs.putChar("fx", gImage.effect);
+  prefs.putBool("awb", gImage.awb);
+  prefs.putBool("awbg", gImage.awbGain);
+  prefs.putBool("aec", gImage.aec);
+  prefs.putBool("agc", gImage.agc);
+  prefs.putChar("ael", gImage.aeLevel);
+  prefs.putUShort("expo", gImage.exposure);
+  prefs.putUChar("gain", gImage.gain);
 }
 
 // A GPIO is off-limits when the camera module or board fixtures already own
@@ -79,6 +94,21 @@ bool begin() {
   gStreamAuth = prefs.getBool("auth", false);
   gUser = loadString("user", "admin");
   gPass = loadString("pass", "");
+  const int flip = prefs.getUChar("flip", 0);
+  gImage.flipV = flip & 1;
+  gImage.flipH = flip & 2;
+  gImage.brightness = int8_t(prefs.getChar("bri", 0));
+  gImage.contrast = int8_t(prefs.getChar("con", 0));
+  gImage.saturation = int8_t(prefs.getChar("sat", 0));
+  gImage.sharpness = int8_t(prefs.getChar("shr", 0));
+  gImage.effect = int8_t(prefs.getChar("fx", 0));
+  gImage.awb = prefs.getBool("awb", true);
+  gImage.awbGain = prefs.getBool("awbg", true);
+  gImage.aec = prefs.getBool("aec", true);
+  gImage.agc = prefs.getBool("agc", true);
+  gImage.aeLevel = int8_t(prefs.getChar("ael", 0));
+  gImage.exposure = prefs.getUShort("expo", 0);
+  gImage.gain = prefs.getUChar("gain", 0);
   if (gUser.length() > kMaxUserLen) gUser = gUser.substring(0, kMaxUserLen);
   if (gPass.length() > kMaxPassLen) gPass = gPass.substring(0, kMaxPassLen);
   log_i("settings: framesize %d, quality %d, port %u, path %s, auth %d, user %s",
@@ -96,6 +126,7 @@ const String &rtspUser() { return gUser; }
 const String &rtspPass() { return gPass; }
 int panPin() { return gPanPin; }
 int tiltPin() { return gTiltPin; }
+const ImageCtl &imageCtl() { return gImage; }
 framesize_t maxFrameSize() { return memcaps::hasPsram() ? FRAMESIZE_UXGA : FRAMESIZE_QVGA; }
 
 bool setFrameSize(int frameSize) {
@@ -158,6 +189,27 @@ bool setServoPins(int panGpio, int tiltGpio) {
   return true;
 }
 
+static int8_t clamp8(int v, int lo, int hi) { return int8_t(v < lo ? lo : (v > hi ? hi : v)); }
+
+bool setImageCtl(const ImageCtl &v) {
+  gImage.flipV = v.flipV;
+  gImage.flipH = v.flipH;
+  gImage.brightness = clamp8(v.brightness, -2, 2);
+  gImage.contrast = clamp8(v.contrast, -2, 2);
+  gImage.saturation = clamp8(v.saturation, -2, 2);
+  gImage.sharpness = clamp8(v.sharpness, -2, 2);
+  gImage.effect = clamp8(v.effect, 0, 6);
+  gImage.awb = v.awb;
+  gImage.awbGain = v.awbGain;
+  gImage.aec = v.aec;
+  gImage.agc = v.agc;
+  gImage.aeLevel = clamp8(v.aeLevel, -2, 2);
+  gImage.exposure = v.exposure;
+  gImage.gain = v.gain;
+  save();
+  return true;
+}
+
 void factoryReset() {
   prefs.clear();
   gFrameSize = cfg::kFrameSize;
@@ -169,6 +221,7 @@ void factoryReset() {
   gStreamAuth = false;
   gUser = "admin";
   gPass = "";
+  gImage = ImageCtl{};
 }
 
 void setStreamAuth(bool enabled) { gStreamAuth = enabled; save(); }
@@ -177,6 +230,136 @@ void setCredentials(const String &user, const String &pass) {
   gUser = user.length() > kMaxUserLen ? user.substring(0, kMaxUserLen) : user;
   gPass = pass.length() > kMaxPassLen ? pass.substring(0, kMaxPassLen) : pass;
   save();
+}
+
+size_t exportJson(char *out, size_t cap) {
+  const ImageCtl &im = gImage;
+  return size_t(snprintf(out, cap,
+                          "{\"frameSize\":%d,\"quality\":%d,\"rtspPort\":%u,\"rtspPath\":\"%s\","
+                          "\"auth\":%s,\"user\":\"%s\",\"pass\":\"%s\","
+                          "\"panPin\":%d,\"tiltPin\":%d,"
+                          "\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
+                          "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,"
+                          "\"awb\":%s,\"awbGain\":%s,\"aec\":%s,\"agc\":%s,"
+                          "\"aeLevel\":%d,\"exposure\":%u,\"gain\":%u}\n",
+                          int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
+                          gStreamAuth ? "true" : "false", gUser.c_str(), gPass.c_str(),
+                          gPanPin, gTiltPin, im.flipV ? "true" : "false",
+                          im.flipH ? "true" : "false", int(im.brightness), int(im.contrast),
+                          int(im.saturation), int(im.sharpness), int(im.effect),
+                          im.awb ? "true" : "false", im.awbGain ? "true" : "false",
+                          im.aec ? "true" : "false", im.agc ? "true" : "false",
+                          int(im.aeLevel), unsigned(im.exposure), unsigned(im.gain)));
+}
+
+namespace {
+
+// Finds `"key"` in a flat JSON object and returns a view of its raw value
+// (string contents unquoted, numbers/bools verbatim). Empty view = absent.
+std::string_view jsonValue(const char *js, size_t len, const char *key) {
+  char pat[40];
+  snprintf(pat, sizeof(pat), "\"%s\"", key);
+  const size_t pn = strlen(pat);
+  for (size_t i = 0; i + pn + 1 < len; ++i) {
+    if (memcmp(js + i, pat, pn) != 0) continue;
+    size_t j = i + pn;
+    while (j < len && (js[j] == ' ' || js[j] == ':')) ++j;
+    if (j >= len) return {};
+    if (js[j] == '"') {
+      const char *s = js + j + 1;
+      const char *e = static_cast<const char *>(memchr(s, '"', len - size_t(s - js) - 1));
+      if (e == nullptr) return {};
+      return std::string_view(s, size_t(e - s));
+    }
+    const char *s = js + j;
+    size_t n = 0;
+    while (j + n < len && js[j + n] != ',' && js[j + n] != '}' && js[j + n] != ' ' &&
+           js[j + n] != '\n' && js[j + n] != '\r') {
+      ++n;
+    }
+    return std::string_view(s, n);
+  }
+  return {};
+}
+
+bool jsonHas(const char *js, size_t len, const char *key) {
+  return !jsonValue(js, len, key).empty();
+}
+
+void jsonString(const char *js, size_t len, const char *key, char *out, size_t cap) {
+  const std::string_view v = jsonValue(js, len, key);
+  if (v.empty() || cap == 0) {
+    if (cap) out[0] = '\0';
+    return;
+  }
+  size_t n = v.size() < cap - 1 ? v.size() : cap - 1;
+  memcpy(out, v.data(), n);
+  out[n] = '\0';
+}
+
+long jsonInt(const char *js, size_t len, const char *key, long dflt) {
+  const std::string_view v = jsonValue(js, len, key);
+  if (v.empty()) return dflt;
+  char tmp[24];
+  const size_t n = v.size() < sizeof(tmp) - 1 ? v.size() : sizeof(tmp) - 1;
+  memcpy(tmp, v.data(), n);
+  tmp[n] = '\0';
+  return strtol(tmp, nullptr, 10);
+}
+
+bool jsonBool(const char *js, size_t len, const char *key, bool dflt) {
+  const std::string_view v = jsonValue(js, len, key);
+  if (v == "true") return true;
+  if (v == "false") return false;
+  return dflt;
+}
+
+}  // namespace
+
+bool importJson(const char *js, size_t len) {
+  if (js == nullptr || len == 0 || len > 4096) return false;
+  char tmp[96];
+
+  if (jsonHas(js, len, "frameSize")) {
+    setFrameSize(int(jsonInt(js, len, "frameSize", int(gFrameSize))));
+  }
+  if (jsonHas(js, len, "quality")) setJpegQuality(int(jsonInt(js, len, "quality", gJpegQuality)));
+  if (jsonHas(js, len, "rtspPort")) setRtspPort(int(jsonInt(js, len, "rtspPort", gRtspPort)));
+  if (jsonHas(js, len, "rtspPath")) {
+    jsonString(js, len, "rtspPath", tmp, sizeof(tmp));
+    setRtspPath(String(tmp));
+  }
+  if (jsonHas(js, len, "panPin") || jsonHas(js, len, "tiltPin")) {
+    setServoPins(int(jsonInt(js, len, "panPin", gPanPin)),
+                 int(jsonInt(js, len, "tiltPin", gTiltPin)));
+  }
+  if (jsonHas(js, len, "auth")) setStreamAuth(jsonBool(js, len, "auth", gStreamAuth));
+  if (jsonHas(js, len, "user")) {
+    jsonString(js, len, "user", tmp, sizeof(tmp));
+    setCredentials(String(tmp), gPass);
+  }
+  if (jsonHas(js, len, "pass")) {
+    jsonString(js, len, "pass", tmp, sizeof(tmp));
+    setCredentials(gUser, String(tmp));
+  }
+
+  ImageCtl im = gImage;
+  im.flipV = jsonBool(js, len, "flipV", im.flipV);
+  im.flipH = jsonBool(js, len, "flipH", im.flipH);
+  im.brightness = int8_t(jsonInt(js, len, "brightness", im.brightness));
+  im.contrast = int8_t(jsonInt(js, len, "contrast", im.contrast));
+  im.saturation = int8_t(jsonInt(js, len, "saturation", im.saturation));
+  im.sharpness = int8_t(jsonInt(js, len, "sharpness", im.sharpness));
+  im.effect = int8_t(jsonInt(js, len, "effect", im.effect));
+  im.awb = jsonBool(js, len, "awb", im.awb);
+  im.awbGain = jsonBool(js, len, "awbGain", im.awbGain);
+  im.aec = jsonBool(js, len, "aec", im.aec);
+  im.agc = jsonBool(js, len, "agc", im.agc);
+  im.aeLevel = int8_t(jsonInt(js, len, "aeLevel", im.aeLevel));
+  im.exposure = uint16_t(jsonInt(js, len, "exposure", im.exposure));
+  im.gain = uint8_t(jsonInt(js, len, "gain", im.gain));
+  setImageCtl(im);
+  return true;
 }
 
 }  // namespace settings

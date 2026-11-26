@@ -25,6 +25,27 @@ const String &rtspPass();
 int panPin();
 int tiltPin();
 
+// ---- Image adjustments (applied live to the sensor) -------------------------
+struct ImageCtl {
+  bool flipV = false;    // user mirror on top of the board mounting correction
+  bool flipH = false;
+  int8_t brightness = 0;   // -2..2
+  int8_t contrast = 0;     // -2..2
+  int8_t saturation = 0;   // -2..2
+  int8_t sharpness = 0;    // -2..2
+  int8_t effect = 0;       // 0 none .. 6 (sensor-specific)
+  bool awb = true;         // auto white balance
+  bool awbGain = true;
+  bool aec = true;         // auto exposure
+  bool agc = true;         // auto gain
+  int8_t aeLevel = 0;      // EV compensation -2..2
+  uint16_t exposure = 0;   // manual exposure value (AEC off)
+  uint8_t gain = 0;        // manual gain (AGC off)
+};
+
+const ImageCtl &imageCtl();
+bool setImageCtl(const ImageCtl &v);  // clamps + persists, applied by camera::applyImage
+
 // Update a value and persist it. Returns false when the value is rejected.
 bool setFrameSize(int frameSize);
 bool setJpegQuality(int quality);
@@ -35,6 +56,11 @@ void setStreamAuth(bool enabled);
 void setCredentials(const String &user, const String &pass);
 // Wipes the NVS namespace and restores every compile-time default in RAM.
 void factoryReset();
+
+// Full settings dump as JSON (includes credentials) for backup/restore.
+size_t exportJson(char *out, size_t cap);
+// Applies a flat settings JSON produced by exportJson (unknown keys ignored).
+bool importJson(const char *json, size_t len);
 
 // Largest framesize offered to clients: UXGA, or CIF on boards without PSRAM
 // (their small JPEG bounce buffer cannot hold bigger frames).

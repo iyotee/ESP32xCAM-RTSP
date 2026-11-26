@@ -52,6 +52,8 @@ bool setFrameSize(framesize_t frameSize);
 bool setQuality(int quality);
 framesize_t frameSize();
 int jpegQuality();
+// Re-applies the user image controls (flip, colour, AE/AWB, effects) live.
+bool applyImage();
 // Blocks at most one sensor frame period when GRAB_LATEST has nothing ready.
 CameraFrame grab();
 

@@ -296,7 +296,43 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       <div class="fld" style="margin-bottom:0">STREAM URL<br>
         <span id="stream-url" style="color:var(--tx);font-size:10px;word-break:break-all">--</span>
       </div>
+      <div class="fld" style="margin:6px 0 0">Flip / Miroir
+        <label style="font-size:11px;color:var(--dim)"><input type="checkbox" id="vflip"> Vertical</label>
+        <label style="font-size:11px;color:var(--dim);margin-left:10px"><input type="checkbox" id="hflip"> Horizontal</label>
+      </div>
       <div class="btn-row"><button class="btn" id="btn-img">Appliquer</button></div>
+      <details style="margin-top:8px">
+        <summary style="cursor:pointer;font-size:11px;color:var(--dim);letter-spacing:.08em">CAPTEUR</summary>
+        <div class="panel-body" style="padding:8px 0 0">
+          <label class="fld">Effet
+            <select id="effect">
+              <option value="0">Normal</option><option value="1">N&amp;B</option>
+              <option value="2">N&eacute;gatif</option><option value="3">S&eacute;pia</option>
+              <option value="4">Bleu-ish</option><option value="5">Vert-ish</option>
+              <option value="6">Rouge-ish</option>
+            </select>
+          </label>
+          <label class="fld">Luminosit&eacute; <output id="o-bri">--</output></label>
+          <input type="range" id="bri" min="-2" max="2" value="0">
+          <label class="fld">Contraste <output id="o-con">--</output></label>
+          <input type="range" id="con" min="-2" max="2" value="0">
+          <label class="fld">Saturation <output id="o-sat">--</output></label>
+          <input type="range" id="sat" min="-2" max="2" value="0">
+          <label class="fld">Netteté <output id="o-shr">--</output></label>
+          <input type="range" id="shr" min="-2" max="2" value="0">
+          <label class="fld">Exposition (ms) <output id="o-expo">--</output></label>
+          <input type="range" id="expo" min="0" max="1200" value="0">
+          <label class="fld">Gain AGC <output id="o-gain">--</output></label>
+          <input type="range" id="gain" min="0" max="255" value="0">
+          <label class="fld">Comp. EV <output id="o-ael">--</output></label>
+          <input type="range" id="ael" min="-2" max="2" value="0">
+          <label class="fld"><input type="checkbox" id="awb"> Balance blancs auto (AWB)</label>
+          <label class="fld"><input type="checkbox" id="awbg"> Gain AWB manuel</label>
+          <label class="fld"><input type="checkbox" id="aec" checked> Exposition auto (AEC)</label>
+          <label class="fld"><input type="checkbox" id="agc" checked> Gain auto (AGC)</label>
+          <div class="btn-row"><button class="btn" id="btn-sensor">Appliquer capteur</button></div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -328,6 +364,33 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         <button class="btn ghost" id="btn-reboot">Red&eacute;marrer</button>
         <button class="btn ghost" id="btn-factory">Reset usine</button>
       </div>
+      <div class="btn-row">
+        <button class="btn ghost" id="btn-export">Export JSON</button>
+        <button class="btn ghost" id="btn-import">Import JSON</button>
+        <input type="file" id="import-file" accept=".json" style="display:none">
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">Snapshots <span class="tag">SPIFFS</span></div>
+    <div class="panel-body">
+      <div class="btn-row">
+        <button class="btn" id="btn-save">Sauver /snap.jpg</button>
+        <button class="btn ghost" id="btn-files">Rafra&icirc;chir</button>
+      </div>
+      <div id="file-list" style="font-size:10px;color:var(--tx);max-height:160px;overflow:auto;margin-top:6px"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">Logs <span class="tag">/logs</span></div>
+    <div class="panel-body">
+      <div class="btn-row">
+        <button class="btn ghost" id="btn-logs">Afficher</button>
+        <button class="btn ghost" id="btn-logclr">Effacer</button>
+      </div>
+      <pre id="logs" style="display:none;font-size:9px;line-height:1.35;color:var(--tx);background:rgba(0,0,0,.35);padding:8px;border-radius:6px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:6px 0 0"></pre>
     </div>
   </div>
 </section>
@@ -342,6 +405,11 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       authCb = $('auth'), userIn = $('user'), passIn = $('pass'),
       portIn = $('rtspport'), pathIn = $('rtsppath'),
       panIn = $('panpin'), tiltIn = $('tiltpin'),
+      vflipCb = $('vflip'), hflipCb = $('hflip'),
+      effectSel = $('effect'),
+      briIn = $('bri'), conIn = $('con'), satIn = $('sat'), shrIn = $('shr'),
+      expoIn = $('expo'), gainIn = $('gain'), aelIn = $('ael'),
+      awbCb = $('awb'), awbGainCb = $('awbg'), aecCb = $('aec'), agcCb = $('agc'),
       statusEl = $('status');
 
   function api(path) {
@@ -444,15 +512,122 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       .catch(function () { say('GPIO refusé (pin caméra ?)', true); });
   });
 
+  /* ---------- Export / import des réglages ---------- */
+  $('btn-export').addEventListener('click', function () {
+    fetch('/settings?export', {cache: 'no-store'}).then(function (r) {
+      return r.json();
+    }).then(function (j) {
+      var blob = new Blob([JSON.stringify(j, null, 2)], {type: 'application/json'});
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'esp32cam-settings.json';
+      a.click();
+      URL.revokeObjectURL(a.href);
+      say('réglages exportés');
+    }).catch(function () { say('export KO', true); });
+  });
+  $('btn-import').addEventListener('click', function () { $('import-file').click(); });
+  $('import-file').addEventListener('change', function (e) {
+    var f = e.target.files[0];
+    if (!f) return;
+    f.text().then(function (txt) {
+      return fetch('/settings', {method: 'POST', body: txt,
+                                 headers: {'Content-Type': 'application/json'}});
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      say(j.ok ? 'réglages importés' : 'import refusé', !j.ok);
+      setTimeout(function () { location.reload(); }, 900);
+    }).catch(function () { say('import KO', true); });
+    e.target.value = '';
+  });
+
+  /* ---------- Snapshots SPIFFS ---------- */
+  function fmtBytes(n) {
+    return n > 1048576 ? (n / 1048576).toFixed(1) + ' Mo'
+         : n > 1024 ? (n / 1024).toFixed(0) + ' Ko' : n + ' o';
+  }
+  function loadFiles() {
+    api('/files').then(function (j) {
+      var el = $('file-list');
+      el.innerHTML = '';
+      if (!j.files || !j.files.length) { el.textContent = 'aucun snapshot'; return; }
+      j.files.forEach(function (f) {
+        var d = document.createElement('div');
+        d.style.cssText = 'display:flex;justify-content:space-between;gap:8px;padding:2px 0';
+        var link = document.createElement('a');
+        link.href = '/file?name=' + encodeURIComponent(f.name);
+        link.textContent = f.name + ' (' + fmtBytes(f.size) + ')';
+        link.style.color = 'var(--tx)';
+        var del = document.createElement('button');
+        del.className = 'btn ghost';
+        del.textContent = '×';
+        del.style.padding = '0 8px';
+        del.addEventListener('click', function () {
+          if (!confirm('Supprimer ' + f.name + ' ?')) return;
+          api('/file?name=' + encodeURIComponent(f.name) + '&del=1')
+            .then(loadFiles).catch(function () {});
+        });
+        d.appendChild(link); d.appendChild(del);
+        el.appendChild(d);
+      });
+    }).catch(function () {});
+  }
+  $('btn-save').addEventListener('click', function () {
+    say('capture…');
+    fetch('/snap', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (j) {
+      say(j.saved ? 'snapshot ' + j.saved : 'capture impossible', !j.saved);
+      loadFiles();
+    }).catch(function () { say('snapshot KO', true); });
+  });
+  $('btn-files').addEventListener('click', loadFiles);
+
+  /* ---------- Logs ---------- */
+  var logsOpen = false;
+  $('btn-logs').addEventListener('click', function () {
+    logsOpen = !logsOpen;
+    var pre = $('logs');
+    pre.style.display = logsOpen ? 'block' : 'none';
+    if (logsOpen) {
+      fetch('/logs', {cache: 'no-store'}).then(function (r) { return r.text(); }).then(function (t) {
+        pre.textContent = t || '(vide)';
+        pre.scrollTop = pre.scrollHeight;
+      }).catch(function () {});
+    }
+  });
+  $('btn-logclr').addEventListener('click', function () {
+    api('/logs?clear=1').then(function () {
+      $('logs').textContent = '';
+      say('logs effacés');
+    }).catch(function () {});
+  });
+
   /* ---------- Réglages image ---------- */
+  [['bri','o-bri'],['con','o-con'],['sat','o-sat'],['shr','o-shr'],
+   ['expo','o-expo'],['gain','o-gain'],['ael','o-ael']].forEach(function (p) {
+    var inp = $(p[0]);
+    inp.addEventListener('input', function () { $(p[1]).textContent = inp.value; });
+  });
   quality.addEventListener('input', function () { qVal.textContent = quality.value; });
   $('btn-img').addEventListener('click', function () {
     api('/settings?framesize=' + resSel.value +
         '&quality=' + quality.value +
         '&rtspport=' + portIn.value +
-        '&path=' + encodeURIComponent(pathIn.value))
+        '&path=' + encodeURIComponent(pathIn.value) +
+        '&flip=' + ((vflipCb.checked ? 1 : 0) + (hflipCb.checked ? 2 : 0)))
       .then(function () { say('image appliquée'); })
       .catch(function () { say('réglage refusé', true); });
+  });
+  $('btn-sensor').addEventListener('click', function () {
+    api('/settings?fx=' + effectSel.value +
+        '&bri=' + briIn.value + '&con=' + conIn.value +
+        '&sat=' + satIn.value + '&shr=' + shrIn.value +
+        '&expo=' + expoIn.value + '&gain=' + gainIn.value +
+        '&ael=' + aelIn.value +
+        '&awb=' + (awbCb.checked ? 1 : 0) +
+        '&awbg=' + (awbGainCb.checked ? 1 : 0) +
+        '&aec=' + (aecCb.checked ? 1 : 0) +
+        '&agc=' + (agcCb.checked ? 1 : 0))
+      .then(function () { say('capteur appliqué'); })
+      .catch(function () { say('capteur refusé', true); });
   });
 
   /* ---------- Sécurité ---------- */
@@ -486,6 +661,19 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     if (typeof s.rtspPath === 'string') pathIn.value = s.rtspPath;
     if (typeof s.panPin === 'number') panIn.value = s.panPin;
     if (typeof s.tiltPin === 'number') tiltIn.value = s.tiltPin;
+    if (s.ctl) {
+      vflipCb.checked = !!s.ctl.flipV; hflipCb.checked = !!s.ctl.flipH;
+      effectSel.value = String(s.ctl.effect);
+      briIn.value = s.ctl.brightness; conIn.value = s.ctl.contrast;
+      satIn.value = s.ctl.saturation; shrIn.value = s.ctl.sharpness;
+      expoIn.value = s.ctl.exposure; gainIn.value = s.ctl.gain; aelIn.value = s.ctl.aeLevel;
+      awbCb.checked = !!s.ctl.awb; awbGainCb.checked = !!s.ctl.awbGain;
+      aecCb.checked = !!s.ctl.aec; agcCb.checked = !!s.ctl.agc;
+      [['bri','o-bri'],['con','o-con'],['sat','o-sat'],['shr','o-shr'],
+       ['expo','o-expo'],['gain','o-gain'],['ael','o-ael']].forEach(function (p) {
+        $(p[1]).textContent = $(p[0]).value;
+      });
+    }
 
     if (typeof s.auth === 'boolean') authCb.checked = s.auth;
     if (typeof s.user === 'string') userIn.value = s.user;

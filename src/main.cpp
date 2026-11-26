@@ -5,13 +5,17 @@
 // frame period (only while somebody watches) and every RTSP / HTTP client
 // sends it with non-blocking sockets. Nothing in loop() waits on a peer.
 #include <Arduino.h>
+#include <ESPmDNS.h>
+#include <SPIFFS.h>
 #include <WiFi.h>
 #include <esp_timer.h>
+#include <time.h>
 
 #include "Camera.h"
 #include "Flashlight.h"
 #include "FrameHub.h"
 #include "HttpMjpegServer.h"
+#include "LogCapture.h"
 #include "OtaServer.h"
 #include "OnvifDiscovery.h"
 #include "Ptz.h"
@@ -61,14 +65,27 @@ void logStats(uint32_t nowMs) {
 
 void setup() {
   Serial.begin(115200);
+  logcap::begin();  // capture every ESP_LOG line for the /logs endpoint
   log_i("%s starting, reset reason %d", cfg::kServerName, int(esp_reset_reason()));
 
   settings::begin();  // NVS: frame size, quality, stream credentials
+  SPIFFS.begin(true);  // snapshot storage for /snap + /files (non-fatal)
   wifilink::begin();
   if (!wifilink::waitConnected(kWifiBootTimeoutMs)) {
     // A new image that cannot join the network must not stay installed.
     ota::rollbackIfPending("no WiFi");
     log_w("WiFi not connected yet, continuing (the driver keeps retrying)");
+  }
+  if (wifilink::connected()) {
+    // Wall clock for snapshot timestamps and log correlation.
+    configTime(0, 0, "pool.ntp.org", "time.google.com");
+    // mDNS: reach the camera as <hostname>.local on the LAN.
+    if (MDNS.begin(cfg::kHostname)) {
+      MDNS.addService("http", "tcp", cfg::kHttpPort);
+      MDNS.addService("rtsp", "tcp", settings::rtspPort());
+      log_i("mDNS: http://%s.local/  rtsp://%s.local:%u/%s", cfg::kHostname, cfg::kHostname,
+            unsigned(settings::rtspPort()), settings::rtspPath().c_str());
+    }
   }
 
   // The OTA server starts before the camera so that a camera fault can still

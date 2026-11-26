@@ -54,6 +54,20 @@ void applySensorSettings(sensor_t *s) {
 }
 
 // Mounting-dependent corrections mirrored from the Arduino-ESP32 camera example.
+void boardBaseFlip(sensor_t *s, bool *vflip, bool *hmirror) {
+  *vflip = false;
+  *hmirror = false;
+#if defined(CAMERA_MODEL_M5STACK_WIDE) || defined(CAMERA_MODEL_M5STACK_ESP32CAM)
+  *vflip = true;
+  *hmirror = true;
+#endif
+  if (s->id.PID == OV3660_PID) {
+    *vflip = true;  // applied after the board rule, like the corrections below
+    callCtl(s->set_brightness, s, 1);
+    callCtl(s->set_saturation, s, -2);
+  }
+}
+
 void applyBoardSensorCorrections(sensor_t *s) {
 #if defined(CAMERA_MODEL_M5STACK_WIDE) || defined(CAMERA_MODEL_M5STACK_ESP32CAM)
   callCtl(s->set_vflip, s, 1);
@@ -64,6 +78,28 @@ void applyBoardSensorCorrections(sensor_t *s) {
     callCtl(s->set_brightness, s, 1);
     callCtl(s->set_saturation, s, -2);
   }
+}
+
+// User-tunable image controls from settings (NVS). Applied after the neutral
+// and board-mounting values so they always win.
+void applyImageCtl(sensor_t *s) {
+  const settings::ImageCtl &im = settings::imageCtl();
+  callCtl(s->set_brightness, s, im.brightness);
+  callCtl(s->set_contrast, s, im.contrast);
+  callCtl(s->set_saturation, s, im.saturation);
+  callCtl(s->set_sharpness, s, im.sharpness);
+  callCtl(s->set_special_effect, s, im.effect);
+  callCtl(s->set_whitebal, s, im.awb ? 1 : 0);
+  callCtl(s->set_awb_gain, s, im.awbGain ? 1 : 0);
+  callCtl(s->set_exposure_ctrl, s, im.aec ? 1 : 0);
+  callCtl(s->set_gain_ctrl, s, im.agc ? 1 : 0);
+  callCtl(s->set_ae_level, s, im.aeLevel);
+  if (!im.aec) callCtl(s->set_aec_value, s, im.exposure);
+  if (!im.agc) callCtl(s->set_agc_gain, s, im.gain);
+  bool bv, bh;
+  boardBaseFlip(s, &bv, &bh);
+  callCtl(s->set_vflip, s, (im.flipV ? 1 : 0) ^ (bv ? 1 : 0));
+  callCtl(s->set_hmirror, s, (im.flipH ? 1 : 0) ^ (bh ? 1 : 0));
 }
 
 const char *sensorName(uint16_t pid) {
@@ -152,6 +188,7 @@ bool begin() {
   }
   applySensorSettings(s);
   applyBoardSensorCorrections(s);
+  applyImageCtl(s);
   gSensorPid = s->id.PID;
   gLastInitError = ESP_OK;
   gRunning = true;
@@ -197,6 +234,15 @@ bool setQuality(int quality) {
 
 framesize_t frameSize() { return gFrameSize; }
 int jpegQuality() { return gJpegQuality; }
+
+// Re-applies the user image controls + flip live (no re-init).
+bool applyImage() {
+  if (!gRunning) return false;
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == nullptr) return false;
+  applyImageCtl(s);
+  return true;
+}
 
 CameraFrame grab() {
   if (!gRunning) return CameraFrame();

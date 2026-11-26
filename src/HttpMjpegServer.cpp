@@ -1,4 +1,6 @@
 #include <WiFi.h>
+#include <SPIFFS.h>
+#include <time.h>
 
 #include "HttpMjpegServer.h"
 
@@ -13,6 +15,7 @@
 #include "Auth.h"
 #include "Camera.h"
 #include "Flashlight.h"
+#include "LogCapture.h"
 #include "Onvif.h"
 #include "Ptz.h"
 #include "Settings.h"
@@ -137,10 +140,14 @@ size_t settingsJson(char *out, size_t cap) {
                                FRAMESIZE_HVGA,  FRAMESIZE_VGA,      FRAMESIZE_SVGA,
                                FRAMESIZE_XGA,   FRAMESIZE_HD,      FRAMESIZE_SXGA,
                                FRAMESIZE_UXGA};
+  const settings::ImageCtl &im = settings::imageCtl();
   int n = snprintf(out, cap,
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
                    "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\","
                    "\"panPin\":%d,\"tiltPin\":%d,"
+                   "\"ctl\":{\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
+                   "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,\"awb\":%s,\"awbGain\":%s,"
+                   "\"aec\":%s,\"agc\":%s,\"aeLevel\":%d,\"exposure\":%u,\"gain\":%u},"
                    "\"maxFrameSize\":%d,\"psram\":%s,"
                    "\"frameSizes\":[",
                    int(camera::running() ? camera::frameSize() : settings::frameSize()),
@@ -149,6 +156,12 @@ size_t settingsJson(char *out, size_t cap) {
                    settings::streamAuth() ? "true" : "false", settings::rtspUser().c_str(),
                    unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
                    settings::panPin(), settings::tiltPin(),
+                   im.flipV ? "true" : "false", im.flipH ? "true" : "false",
+                   int(im.brightness), int(im.contrast), int(im.saturation),
+                   int(im.sharpness), int(im.effect),
+                   im.awb ? "true" : "false", im.awbGain ? "true" : "false",
+                   im.aec ? "true" : "false", im.agc ? "true" : "false",
+                   int(im.aeLevel), unsigned(im.exposure), unsigned(im.gain),
                    int(settings::maxFrameSize()),
                    memcaps::hasPsram() ? "true" : "false");
   for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]) && size_t(n) < cap; ++i) {
@@ -193,6 +206,7 @@ void HttpMjpegServer::close(Client &c, const char *why) {
   c.onvifBody = nullptr;
   c.onvifLen = 0;
   c.onvifGot = 0;
+  c.postSettings = false;
 }
 
 void HttpMjpegServer::acceptClients(uint32_t nowMs) {
@@ -212,6 +226,7 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
     }
     slot->sock = static_cast<net::Socket &&>(s);
     slot->mode = Mode::kRequest;
+    slot->postSettings = false;
     slot->rxLen = 0;
     slot->lastSequence = 0;
     slot->sinceMs = nowMs;
@@ -327,7 +342,8 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     memcpy(response + n, response + 200, size_t(b));
     n += b;
     c.mode = Mode::kClosing;
-  } else if (startsWith(c.rx, "POST /onvif/")) {
+  } else if (startsWith(c.rx, "POST /onvif/") || startsWith(c.rx, "POST /settings")) {
+    c.postSettings = startsWith(c.rx, "POST /settings");
     if (c.onvifBody == nullptr) {
       c.onvifBody = (uint8_t *)memcaps::malloc(3072);
       if (c.onvifBody == nullptr) {
@@ -348,11 +364,177 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     c.rxLen = 0;
     c.mode = Mode::kOnvifRx;
     return;
+  } else if (isGet(c.rx, "/logs")) {
+    // Last ~24 KB of firmware log (ESP_LOG hook), as plain text.
+    char clv[8];
+    if (queryParam(c.rx, "clear", clv, sizeof(clv)) != nullptr && atoi(clv) != 0) {
+      logcap::clear();
+      static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                              "Connection: close\r\nContent-Length: 2\r\n\r\nok";
+      c.out.append(ok, sizeof(ok) - 1);
+      c.mode = Mode::kClosing;
+      return;
+    }
+    static uint8_t *logBuf = nullptr;
+    if (logBuf == nullptr) logBuf = (uint8_t *)memcaps::malloc(24 * 1024 + 1);
+    if (logBuf == nullptr) {
+      static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+      c.out.append(e, sizeof(e) - 1);
+    } else {
+      const size_t bl = logcap::dump(reinterpret_cast<char *>(logBuf), 24 * 1024);
+      const int hn = snprintf(response, sizeof(response),
+                              "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                              "Cache-Control: no-store\r\nConnection: close\r\n"
+                              "Content-Length: %u\r\n\r\n",
+                              unsigned(bl));
+      c.out.append(response, size_t(hn));
+      c.out.appendExternal(logBuf, bl);
+    }
+    c.mode = Mode::kClosing;
+    return;
+  } else if (isGet(c.rx, "/snap")) {
+    // Grab one fresh frame and store it on the SPIFFS partition.
+    CameraFrame fb = camera::grab();
+    if (!fb || !camera::running()) {
+      static const char e[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+      c.out.append(e, sizeof(e) - 1);
+      c.mode = Mode::kClosing;
+      return;
+    }
+    const time_t now = time(nullptr);
+    char name[48];
+    if (now > 1700000000) {
+      struct tm tmv;
+      gmtime_r(&now, &tmv);
+      snprintf(name, sizeof(name), "/snap_%04d%02d%02d_%02d%02d%02d.jpg", tmv.tm_year + 1900,
+               tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    } else {
+      snprintf(name, sizeof(name), "/snap_%08lx.jpg", (unsigned long)millis());
+    }
+    File f = SPIFFS.open(name, FILE_WRITE);
+    if (!f) {
+      static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+      c.out.append(e, sizeof(e) - 1);
+      c.mode = Mode::kClosing;
+      return;
+    }
+    const size_t written = f.write(fb->buf, fb->len);
+    f.close();
+    const int b = snprintf(response + 200, sizeof(response) - 200,
+                           "{\"saved\":\"%s\",\"size\":%u}\n", name + 1, unsigned(written));
+    n = snprintf(response, 200,
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "Content-Length: %d\r\n\r\n",
+                 b);
+    memcpy(response + n, response + 200, size_t(b));
+    n += b;
+    c.mode = Mode::kClosing;
+  } else if (isGet(c.rx, "/files")) {
+    // JSON list of JPEG snapshots stored on SPIFFS.
+    char body[1400];
+    int bl = snprintf(body, sizeof(body), "[\n");
+    File dir = SPIFFS.open("/");
+    if (dir) {
+      File f = dir.openNextFile();
+      bool first = true;
+      while (f && bl < int(sizeof(body)) - 80) {
+        const String fn = f.name();
+        if (fn.endsWith(".jpg")) {
+          bl += snprintf(body + bl, sizeof(body) - size_t(bl), "%s{\"name\":\"%s\",\"size\":%u}",
+                         first ? "" : ",", fn.c_str(), unsigned(f.size()));
+          first = false;
+        }
+        f.close();
+        f = dir.openNextFile();
+      }
+      dir.close();
+    }
+    if (bl < int(sizeof(body))) bl += snprintf(body + bl, sizeof(body) - size_t(bl), "\n]\n");
+    n = snprintf(response, sizeof(response),
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "Content-Length: %d\r\n\r\n%s",
+                 bl, body);
+    c.mode = Mode::kClosing;
+  } else if (isGet(c.rx, "/file")) {
+    // GET /file?name=x.jpg        -> download
+    // GET /file?name=x.jpg&del=1   -> delete
+    char name[64] = "", delv[16] = "";
+    const char *np = queryParam(c.rx, "name", name, sizeof(name));
+    const char *dp = queryParam(c.rx, "del", delv, sizeof(delv));
+    const bool del = dp != nullptr && atoi(dp) != 0;
+    const String sname = String(name);
+    bool nameOk = np != nullptr && name[0] != '\0' && !strstr(name, "..") &&
+                  name[0] != '/' && strchr(name, '/') == nullptr &&
+                  sname.endsWith(".jpg");
+    if (!nameOk) {
+      n = snprintf(response, sizeof(response),
+                   "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      c.mode = Mode::kClosing;
+    } else if (del) {
+      const bool ok = SPIFFS.remove(String("/") + name);
+      const int b = snprintf(response + 200, sizeof(response) - 200,
+                             "{\"deleted\":%s}\n", ok ? "true" : "false");
+      n = snprintf(response, 200,
+                   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                   "Content-Length: %d\r\n\r\n",
+                   b);
+      memcpy(response + n, response + 200, size_t(b));
+      n += b;
+      c.mode = Mode::kClosing;
+    } else {
+      File f = SPIFFS.open(String("/") + name, FILE_READ);
+      if (!f || f.size() == 0 || f.size() > 400 * 1024) {
+        if (f) f.close();
+        n = snprintf(response, sizeof(response),
+                     "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        c.mode = Mode::kClosing;
+      } else {
+        uint8_t *buf = (uint8_t *)memcaps::malloc(f.size());
+        if (buf == nullptr) {
+          f.close();
+          n = snprintf(response, sizeof(response),
+                       "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n"
+                       "Content-Length: 0\r\n\r\n");
+          c.mode = Mode::kClosing;
+        } else {
+          const size_t rd = f.read(buf, f.size());
+          f.close();
+          const int hn = snprintf(response, sizeof(response),
+                                  "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n"
+                                  "Content-Disposition: attachment; filename=\"%s\"\r\n"
+                                  "Cache-Control: no-store\r\nConnection: close\r\n"
+                                  "Content-Length: %u\r\n\r\n",
+                                  name, unsigned(rd));
+          c.out.append(response, size_t(hn));
+          c.out.appendExternal(buf, rd);
+          c.mode = Mode::kClosing;
+          return;
+        }
+      }
+    }
   } else if (isGet(c.rx, "/settings")) {
     // GET /settings                        -> current values as JSON
+    // GET /settings?export=1                -> full backup JSON (incl. password)
     // GET /settings?framesize=N&quality=N   -> apply + persist (live)
     // GET /settings?auth=0|1&user=..&pass=.. -> protection toggle + credentials
+    // GET /settings?bri=&con=&sat=&shr=&fx=&awb=&awbg=&aec=&agc=&ael=&expo=&gain=&flip=
+    //                                       -> image controls, applied live
     char val[80];
+    // Accept both ?export and ?export=1 (queryParam needs the '=' form).
+    if (queryParam(c.rx, "export", val, sizeof(val)) != nullptr ||
+        strstr(c.rx, "?export") != nullptr || strstr(c.rx, "&export") != nullptr) {
+      char body[1536];
+      const size_t bl = settings::exportJson(body, sizeof(body));
+      n = snprintf(response, sizeof(response),
+                   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                   "Content-Disposition: attachment; filename=\"settings.json\"\r\n"
+                   "Connection: close\r\nContent-Length: %u\r\n\r\n",
+                   unsigned(bl));
+      c.out.append(response, size_t(n));
+      c.out.append(body, bl);
+      c.mode = Mode::kClosing;
+      return;
+    }
     bool ok = true;
     const char *p;
     if ((p = queryParam(c.rx, "framesize", val, sizeof(val))) != nullptr) ok = applyFrameSize(atoi(p));
@@ -388,6 +570,58 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         }
       }
     }
+    if (ok) {
+      // Image controls: any of these params rebuilds the ImageCtl from the
+      // current values plus the overrides, then applies it to the sensor.
+      settings::ImageCtl im = settings::imageCtl();
+      bool touched = false;
+      auto pick = [&](const char *key, int dflt, int lo, int hi, int8_t *dst) {
+        char b[24];
+        const char *v = queryParam(c.rx, key, b, sizeof(b));
+        if (v == nullptr) return;
+        int x = atoi(v);
+        *dst = int8_t(x < lo ? lo : (x > hi ? hi : x));
+        touched = true;
+      };
+      auto pickb = [&](const char *key, bool *dst) {
+        char b[8];
+        const char *v = queryParam(c.rx, key, b, sizeof(b));
+        if (v == nullptr) return;
+        *dst = atoi(v) != 0;
+        touched = true;
+      };
+      pick("bri", 0, -2, 2, &im.brightness);
+      pick("con", 0, -2, 2, &im.contrast);
+      pick("sat", 0, -2, 2, &im.saturation);
+      pick("shr", 0, -2, 2, &im.sharpness);
+      pick("fx", 0, 0, 6, &im.effect);
+      pick("ael", 0, -2, 2, &im.aeLevel);
+      {
+        char b[16];
+        if (const char *v = queryParam(c.rx, "expo", b, sizeof(b))) {
+          im.exposure = uint16_t(atoi(v) < 0 ? 0 : atoi(v));
+          touched = true;
+        }
+        if (const char *v = queryParam(c.rx, "gain", b, sizeof(b))) {
+          im.gain = uint8_t(atoi(v) < 0 ? 0 : (atoi(v) > 255 ? 255 : atoi(v)));
+          touched = true;
+        }
+        if (const char *v = queryParam(c.rx, "flip", b, sizeof(b))) {
+          const int f = atoi(v) & 3;
+          im.flipV = f & 1;
+          im.flipH = f & 2;
+          touched = true;
+        }
+      }
+      pickb("awb", &im.awb);
+      pickb("awbg", &im.awbGain);
+      pickb("aec", &im.aec);
+      pickb("agc", &im.agc);
+      if (touched) {
+        settings::setImageCtl(im);
+        if (!camera::applyImage()) ok = false;
+      }
+    }
     if (ok && queryParam(c.rx, "factory", val, sizeof(val)) != nullptr) {
       settings::factoryReset();
       ptz::end();
@@ -415,7 +649,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                                  ps != nullptr ? String(ps) : settings::rtspPass());
       }
     }
-    char body[1024];
+    char body[1536];
     const size_t bl = settingsJson(body, sizeof(body));
     if (!ok || bl == 0 || bl >= sizeof(body)) {
       n = snprintf(response, sizeof(response),
@@ -481,10 +715,13 @@ void HttpMjpegServer::queueFrame(Client &c, FrameHub &hub) {
                  c.lastSequence != 0 ? "\r\n" : "", kBoundary, unsigned(f->length),
                  static_cast<unsigned long long>(f->captureUs));
   } else {
+    // X-Capture-Epoch carries the wall-clock time when NTP has synced, so a
+    // saved snapshot can be dated without decoding the JPEG.
     n = snprintf(header, sizeof(header),
                  "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n"
+                 "X-Capture-Epoch: %lld\r\n"
                  "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-                 unsigned(f->length));
+                 unsigned(f->length), static_cast<long long>(time(nullptr)));
     c.mode = Mode::kClosing;
   }
   if (n <= 0 || size_t(n) >= sizeof(header) || !c.out.append(header, size_t(n))) {
@@ -521,6 +758,35 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
   }
 
   if (c.mode == Mode::kOnvifRx && c.onvifLen > 0 && c.onvifGot >= c.onvifLen) {
+    if (c.postSettings) {
+      // POST /settings: flat JSON settings backup -> apply everything live.
+      const bool ok = settings::importJson(reinterpret_cast<const char *>(c.onvifBody), c.onvifLen);
+      if (ok) {
+        camera::setFrameSize(settings::frameSize());
+        camera::setQuality(settings::jpegQuality());
+        camera::applyImage();
+        ptz::end();
+        ptz::begin();
+        if (rtspRebind_) rtspRebind_();
+      }
+      char body[1536];
+      const size_t bl = settingsJson(body, sizeof(body));
+      char resp[768];
+      const char *status = ok ? "200 OK" : "400 Bad Request";
+      const int hn = snprintf(resp, sizeof(resp),
+                              "HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+                              "Connection: close\r\nContent-Length: %u\r\n\r\n",
+                              status, ok ? unsigned(bl) : 13u);
+      c.out.append(resp, size_t(hn));
+      if (ok) {
+        c.out.append(body, bl);
+      } else {
+        static const char bad[] = "{\"ok\":false}";
+        c.out.append(bad, sizeof(bad) - 1);
+      }
+      c.mode = Mode::kClosing;
+      return;
+    }
     const char *action = strstr(c.rx, "SOAPAction:");
     char actBuf[96] = "";
     if (action != nullptr) {

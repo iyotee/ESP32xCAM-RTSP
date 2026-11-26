@@ -34,9 +34,10 @@ class HttpMjpegServer {
     FrameRef frame;
     uint32_t lastSequence = 0;
     uint32_t sinceMs = 0;
-    uint8_t *onvifBody = nullptr;  // allocated on first POST /onvif
+    uint8_t *onvifBody = nullptr;  // allocated on first POST body
     uint16_t onvifLen = 0;
     uint16_t onvifGot = 0;
+    bool postSettings = false;  // POST body is a settings JSON, not ONVIF SOAP
   };
 
   void acceptClients(uint32_t nowMs);
