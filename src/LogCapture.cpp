@@ -20,6 +20,7 @@ uint8_t *gBuf = nullptr;
 size_t gCap = 0;
 volatile size_t gHead = 0;   // next write position (wraps)
 volatile size_t gFill = 0;   // bytes stored, saturates at gCap
+volatile uint32_t gTotal = 0;  // bytes ever appended (monotonic cursor)
 bool gInstalled = false;
 
 void appendRaw(const char *s, size_t n) {
@@ -29,6 +30,7 @@ void appendRaw(const char *s, size_t n) {
     gHead = (gHead + 1) % gCap;
     if (gFill < gCap) gFill = size_t(gFill) + 1;
   }
+  gTotal = gTotal + uint32_t(n);
 }
 
 int captureVprintf(const char *fmt, va_list ap) {
@@ -84,6 +86,33 @@ size_t dump(char *out, size_t cap) {
 void clear() {
   gHead = 0;
   gFill = 0;
+  gTotal = 0;
+}
+
+uint32_t total() { return gTotal; }
+
+size_t dumpSince(char *out, size_t cap, uint32_t since, uint32_t *posOut) {
+  if (cap == 0 || gBuf == nullptr) {
+    if (posOut) *posOut = gTotal;
+    return 0;
+  }
+  const uint32_t total = gTotal;
+  // Absolute position of the oldest byte still held in the ring.
+  const uint32_t stored = total < uint32_t(gCap) ? total : uint32_t(gCap);
+  const uint32_t oldest = total - stored;
+  uint32_t from = since > oldest ? since : oldest;
+  if (from > total) from = total;
+  uint32_t n = total - from;
+  if (n > cap - 1) {           // keep the newest bytes, drop the oldest
+    n = uint32_t(cap - 1);
+    from = total - n;
+  }
+  for (uint32_t i = 0; i < n; ++i) {
+    out[i] = char(gBuf[(from + i) % gCap]);
+  }
+  out[n] = '\0';
+  if (posOut) *posOut = total;
+  return n;
 }
 
 }  // namespace logcap

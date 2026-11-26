@@ -457,12 +457,20 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
       c.out.append(e, sizeof(e) - 1);
     } else {
-      const size_t bl = logcap::dump(reinterpret_cast<char *>(logBuf), 24 * 1024);
+      // ?since=N returns only bytes appended after position N (incremental
+      // polling for the on-page console); X-Log-Pos carries the cursor.
+      char sv[12];
+      uint32_t pos = logcap::total();
+      const bool inc = queryParam(c.rx, "since", sv, sizeof(sv)) != nullptr;
+      const size_t bl = inc
+          ? logcap::dumpSince(reinterpret_cast<char *>(logBuf), 24 * 1024,
+                              uint32_t(atoi(sv)), &pos)
+          : logcap::dump(reinterpret_cast<char *>(logBuf), 24 * 1024);
       const int hn = snprintf(response, sizeof(response),
                               "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                              "Cache-Control: no-store\r\nConnection: close\r\n"
-                              "Content-Length: %u\r\n\r\n",
-                              unsigned(bl));
+                              "Cache-Control: no-store\r\nX-Log-Pos: %lu\r\n"
+                              "Connection: close\r\nContent-Length: %u\r\n\r\n",
+                              (unsigned long)pos, unsigned(bl));
       c.out.append(response, size_t(hn));
       c.out.appendExternal(logBuf, bl);
     }

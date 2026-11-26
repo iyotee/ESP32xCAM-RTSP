@@ -104,6 +104,43 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   .panel-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 
+  /* ---------- scrollbars ---------- */
+  * { scrollbar-width: thin; scrollbar-color: rgba(34,211,238,.28) transparent; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-track { background: rgba(255,255,255,.02); }
+  ::-webkit-scrollbar-thumb {
+    background: rgba(34,211,238,.22); border-radius: 4px;
+    border: 2px solid transparent; background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: rgba(34,211,238,.45); background-clip: padding-box; }
+  ::-webkit-scrollbar-corner { background: transparent; }
+
+  /* ---------- log console ---------- */
+  .log-box {
+    background: #03070c;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    height: 200px; overflow-y: auto;
+    padding: 8px 10px;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 10px; line-height: 1.55;
+    color: #9fe8c0;
+  }
+  .log-box .ll { white-space: pre-wrap; word-break: break-word; }
+  .log-box .lE { color: #ff7b72; }
+  .log-box .lW { color: #fbbf24; }
+  .log-box .lI { color: #9fe8c0; }
+  .log-box .lD, .log-box .lV { color: #5b7a8c; }
+  .log-empty { color: var(--cy-dim); font-style: italic; }
+  .mini-btn {
+    font-family: inherit; font-size: 8px; letter-spacing: .15em;
+    text-transform: uppercase; color: var(--cy-dim);
+    background: transparent; border: 1px solid var(--line);
+    border-radius: 3px; padding: 3px 8px; cursor: pointer;
+  }
+  .mini-btn:hover { color: var(--tx); border-color: var(--line-hi); }
+  .mini-btn.on { color: #04121a; background: var(--cy); border-color: var(--cy); }
+
   /* ---------- video ---------- */
   .video-wrap { position: relative; flex: 1; min-height: 280px; background: #000; }
   #video {
@@ -234,11 +271,16 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   .modal.open { display: flex; }
   .modal-card {
-    width: 100%; max-width: 430px; max-height: 86vh; overflow-y: auto;
+    width: 100%; max-width: 430px; max-height: 86vh;
+    display: flex; flex-direction: column;
     background: var(--panel-2);
     border: 1px solid var(--line-hi);
     border-radius: 10px;
     box-shadow: 0 0 44px rgba(34,211,238,0.18);
+    overflow: hidden;
+  }
+  .modal-card > .panel-body {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto;
   }
   .modal-x {
     margin-left: auto;
@@ -406,11 +448,16 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="panel">
-    <div class="panel-head">Logs <span class="tag">/logs</span></div>
+    <div class="panel-head">Logs <span class="tag">LIVE</span>
+      <span style="display:flex;gap:6px">
+        <button class="mini-btn" id="btn-logpause">Pause</button>
+        <button class="mini-btn" id="btn-logclr">Effacer</button>
+      </span>
+    </div>
     <div class="panel-body">
+      <div class="log-box" id="log-box"><div id="log-lines"></div></div>
       <div class="btn-row">
-        <button class="btn" id="btn-logview">Console /logs</button>
-        <button class="btn ghost" id="btn-logclr">Effacer</button>
+        <button class="btn ghost" id="btn-logview">Console plein &eacute;cran</button>
       </div>
     </div>
   </div>
@@ -671,14 +718,70 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   });
   $('btn-files').addEventListener('click', loadFiles);
 
-  /* ---------- Logs : console dédiée dans un nouvel onglet ---------- */
-  $('btn-logview').addEventListener('click', function () {
-    window.open('/logview', '_blank');
+  /* ---------- Logs : console CLI intégrée, polling incrémental ---------- */
+  var logPos = 0, logPaused = false;
+  var logLines = $('log-lines'), logBox = $('log-box');
+  function logClass(s) {
+    if (/\[E\]/.test(s)) return 'lE';
+    if (/\[W\]/.test(s)) return 'lW';
+    if (/\[I\]/.test(s)) return 'lI';
+    if (/\[D\]/.test(s) || /\[V\]/.test(s)) return 'lD';
+    return '';
+  }
+  function scrollLog(force) {
+    var nearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 40;
+    if (force || nearBottom) logBox.scrollTop = logBox.scrollHeight;
+  }
+  function pullLogs() {
+    if (logPaused) return;
+    fetch('/logs?since=' + logPos, {cache: 'no-store'}).then(function (r) {
+      return r.text().then(function (t) {
+        return {t: t, pos: parseInt(r.headers.get('X-Log-Pos'), 10)};
+      });
+    }).then(function (j) {
+      if (!isNaN(j.pos)) logPos = j.pos;
+      if (j.t) {
+        var frag = document.createDocumentFragment();
+        var any = false;
+        j.t.split('\n').forEach(function (s) {
+          if (!s) return;
+          var d = document.createElement('div');
+          d.className = 'll' + (logClass(s) ? ' ' + logClass(s) : '');
+          d.textContent = s;
+          frag.appendChild(d);
+          any = true;
+        });
+        if (any) {
+          logLines.appendChild(frag);
+          while (logLines.children.length > 400) logLines.removeChild(logLines.firstChild);
+          scrollLog(false);
+        }
+      }
+      if (!logLines.children.length && !logLines.dataset.seeded) {
+        logLines.dataset.seeded = '1';
+        var e = document.createElement('div');
+        e.className = 'log-empty';
+        e.textContent = '(aucun log pour le moment)';
+        logLines.appendChild(e);
+      }
+    }).catch(function () {});
+  }
+  pullLogs();
+  setInterval(pullLogs, 1500);
+  $('btn-logpause').addEventListener('click', function () {
+    logPaused = !logPaused;
+    this.classList.toggle('on', logPaused);
+    this.textContent = logPaused ? 'Reprendre' : 'Pause';
   });
   $('btn-logclr').addEventListener('click', function () {
-    api('/logs?clear=1').then(function () {
-      say('logs effacés');
+    fetch('/logs?clear=1', {cache: 'no-store'}).then(function () {
+      logPos = 0;
+      logLines.innerHTML = '';
+      delete logLines.dataset.seeded;
     }).catch(function () {});
+  });
+  $('btn-logview').addEventListener('click', function () {
+    window.open('/logview', '_blank');
   });
 
   /* ---------- Modale capteur : mini-flux MJPEG pour prévisualiser ---------- */
