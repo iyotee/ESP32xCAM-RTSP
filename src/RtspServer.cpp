@@ -2,6 +2,8 @@
 
 #include <esp32-hal-log.h>
 
+#include "Settings.h"
+
 namespace {
 
 constexpr char kBusyResponse[] = "RTSP/1.0 503 Service Unavailable\r\n\r\n";
@@ -9,7 +11,7 @@ constexpr char kBusyResponse[] = "RTSP/1.0 503 Service Unavailable\r\n\r\n";
 }  // namespace
 
 bool RtspServer::begin() {
-  listener_ = net::listenTcp(cfg::kRtspPort, int(cfg::kMaxRtspSessions));
+  listener_ = net::listenTcp(settings::rtspPort(), int(cfg::kMaxRtspSessions));
   if (!listener_) return false;
   udpRtp_ = net::bindUdp(cfg::kRtpServerPort);
   udpRtcp_ = net::bindUdp(uint16_t(cfg::kRtpServerPort + 1));
@@ -21,7 +23,18 @@ bool RtspServer::begin() {
   shared_.udpRtp = &udpRtp_;
   shared_.udpRtcp = &udpRtcp_;
   shared_.udpServerPort = cfg::kRtpServerPort;
-  log_i("RTSP server on port %u (UDP %s)", unsigned(cfg::kRtspPort), udpRtp_ ? "enabled" : "disabled");
+  log_i("RTSP server on port %u (UDP %s)", unsigned(settings::rtspPort()), udpRtp_ ? "enabled" : "disabled");
+  return true;
+}
+
+bool RtspServer::rebind() {
+  listener_.reset();
+  listener_ = net::listenTcp(settings::rtspPort(), int(cfg::kMaxRtspSessions));
+  if (!listener_) {
+    log_e("cannot listen on RTSP port %u", unsigned(settings::rtspPort()));
+    return false;
+  }
+  log_i("RTSP server rebinded on port %u", unsigned(settings::rtspPort()));
   return true;
 }
 

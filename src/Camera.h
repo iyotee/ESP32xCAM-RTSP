@@ -46,6 +46,12 @@ bool running();
 uint16_t sensorPid();
 // esp_err_t of the last esp_camera_init() attempt (ESP_OK while running).
 int lastInitError();
+// Apply the persisted settings live (no re-init). False when the sensor
+// rejects the value or the camera is not running.
+bool setFrameSize(framesize_t frameSize);
+bool setQuality(int quality);
+framesize_t frameSize();
+int jpegQuality();
 // Blocks at most one sensor frame period when GRAB_LATEST has nothing ready.
 CameraFrame grab();
 

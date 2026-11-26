@@ -1,4 +1,5 @@
-// Two hobby servos on LEDC PWM: GPIO14 = PAN, GPIO15 = TILT.
+// Two hobby servos on LEDC PWM (pins come from the selected board profile;
+// AI-Thinker defaults: PAN GPIO12, TILT GPIO13).
 // Angles are 0-180 degrees; ONVIF callers use the -1..1 space and get
 // converted at the HTTP/ONVIF layer.
 #pragma once

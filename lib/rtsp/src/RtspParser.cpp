@@ -121,6 +121,8 @@ ParseStatus parseMessage(const char *buf, size_t len, size_t capacity, Message &
       msg.session = trim(value.substr(0, value.find(';')));
     } else if (equalsIgnoreCase(name, "Transport")) {
       msg.transport = value;
+    } else if (equalsIgnoreCase(name, "Authorization")) {
+      msg.authorization = value;
     } else if (equalsIgnoreCase(name, "Content-Length")) {
       uint32_t n = 0;
       if (!parseUint(value, kMaxContentLength, n)) return ParseStatus::kTooLarge;

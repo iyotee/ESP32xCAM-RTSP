@@ -1,23 +1,30 @@
 #include "Camera.h"
 
 #include <Arduino.h>
+#include <Wire.h>
 #include <esp_heap_caps.h>
 
 #include "board_pins.h"
 #include "config.h"
+#include "mem_caps.h"
+#include "Settings.h"
 
 namespace camera {
 namespace {
 
 bool gRunning = false;
+bool gPsram = false;
+framesize_t gFrameSize = cfg::kFrameSize;
+int gJpegQuality = cfg::kJpegQuality;
 uint16_t gSensorPid = 0;
 int gLastInitError = 0;  // ESP_OK until the first esp_camera_init() attempt
+
 
 // sensor_t is a table of function pointers: a control the sensor does not
 // implement stays NULL and calling it faults (reboot loop on foreign modules).
 template <typename F, typename A>
-void callCtl(F f, sensor_t *s, A a) {
-  if (f != nullptr) f(s, a);
+int callCtl(F f, sensor_t *s, A a) {
+  return f != nullptr ? f(s, a) : -1;
 }
 
 void applySensorSettings(sensor_t *s) {
@@ -41,6 +48,32 @@ void applySensorSettings(sensor_t *s) {
   callCtl(s->set_vflip, s, 0);
   callCtl(s->set_dcw, s, 1);
   callCtl(s->set_colorbar, s, 0);
+}
+
+// Mounting-dependent corrections mirrored from the Arduino-ESP32 camera example.
+void applyBoardSensorCorrections(sensor_t *s) {
+#if defined(CAMERA_MODEL_M5STACK_WIDE) || defined(CAMERA_MODEL_M5STACK_ESP32CAM)
+  callCtl(s->set_vflip, s, 1);
+  callCtl(s->set_hmirror, s, 1);
+#endif
+  if (s->id.PID == OV3660_PID) {
+    callCtl(s->set_vflip, s, 1);
+    callCtl(s->set_brightness, s, 1);
+    callCtl(s->set_saturation, s, -2);
+  }
+}
+
+const char *sensorName(uint16_t pid) {
+  switch (pid) {
+    case OV2640_PID:
+      return "OV2640";
+    case OV3660_PID:
+      return "OV3660";
+    case OV5640_PID:
+      return "OV5640";
+    default:
+      return "unknown";
+  }
 }
 
 }  // namespace
@@ -69,18 +102,38 @@ bool begin() {
   c.ledc_timer = LEDC_TIMER_0;
   c.ledc_channel = LEDC_CHANNEL_0;
   c.pixel_format = PIXFORMAT_JPEG;
-  c.frame_size = cfg::kFrameSize;
-  c.jpeg_quality = cfg::kJpegQuality;
-  c.fb_count = cfg::kFrameBufferCount;
+  gJpegQuality = settings::jpegQuality();
+  c.jpeg_quality = gJpegQuality;
   c.fb_location = CAMERA_FB_IN_PSRAM;
-  // The driver keeps refilling its buffers: grab() always gets a fresh frame.
-  c.grab_mode = CAMERA_GRAB_LATEST;
+  c.sccb_i2c_port = board::kSccbI2cPort;
+  c.jpeg_buffer_size = 0;
 
-  if (!psramFound()) {
-    log_e("PSRAM not detected: JPEG frame buffers need it");
-    gLastInitError = ESP_ERR_NOT_FOUND;
-    return false;
+  const bool psram = memcaps::hasPsram();
+  gPsram = psram;
+  if (psram) {
+    gFrameSize = settings::frameSize();
+    c.frame_size = gFrameSize;
+    c.fb_count = cfg::kFrameBufferCount;
+    // The driver keeps refilling its buffers: grab() always gets a fresh frame.
+    c.grab_mode = CAMERA_GRAB_LATEST;
+  } else {
+    log_w("PSRAM not detected: falling back to QVGA in internal RAM");
+    gFrameSize = FRAMESIZE_QVGA;
+    c.frame_size = FRAMESIZE_QVGA;
+    c.fb_count = cfg::kNoPsramFrameBufferCount;
+    c.jpeg_buffer_size = cfg::kNoPsramJpegBufferSize;
+    c.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+    c.fb_location = CAMERA_FB_IN_DRAM;
   }
+
+  // Boards such as the Adafruit PyCamera route SCCB through an already
+  // initialized I2C bus instead of dedicated camera SDA/SCL pins.
+  if (board::kSccbI2cPort >= 0) {
+    if (!Wire.begin(board::kSccbSda, board::kSccbScl)) {
+      log_e("failed to initialize I2C port %d for the camera SCCB", board::kSccbI2cPort);
+    }
+  }
+
   const esp_err_t err = esp_camera_init(&c);
   gLastInitError = err;
   if (err != ESP_OK) {
@@ -95,11 +148,12 @@ bool begin() {
     return false;
   }
   applySensorSettings(s);
+  applyBoardSensorCorrections(s);
   gSensorPid = s->id.PID;
   gLastInitError = ESP_OK;
   gRunning = true;
-  log_i("camera ready: PID 0x%02x, framesize %d, quality %d", s->id.PID, int(cfg::kFrameSize),
-        cfg::kJpegQuality);
+  log_i("camera ready: %s (%s), board %s, framesize %d, quality %d", sensorName(s->id.PID),
+        psram ? "PSRAM" : "internal", board::kName, int(c.frame_size), cfg::kJpegQuality);
   return true;
 }
 
@@ -116,6 +170,30 @@ bool running() { return gRunning; }
 uint16_t sensorPid() { return gSensorPid; }
 
 int lastInitError() { return gLastInitError; }
+
+bool setFrameSize(framesize_t frameSize) {
+  if (!gRunning) return false;
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == nullptr) return false;
+  if (!gPsram && frameSize > FRAMESIZE_QVGA) return false;
+  if (callCtl(s->set_framesize, s, frameSize) != 0) return false;
+  gFrameSize = frameSize;
+  log_i("frame size -> %d", int(frameSize));
+  return true;
+}
+
+bool setQuality(int quality) {
+  if (!gRunning || quality < 0 || quality > 63) return false;
+  sensor_t *s = esp_camera_sensor_get();
+  if (s == nullptr) return false;
+  if (callCtl(s->set_quality, s, quality) != 0) return false;
+  gJpegQuality = quality;
+  log_i("jpeg quality -> %d", quality);
+  return true;
+}
+
+framesize_t frameSize() { return gFrameSize; }
+int jpegQuality() { return gJpegQuality; }
 
 CameraFrame grab() {
   if (!gRunning) return CameraFrame();

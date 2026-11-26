@@ -71,6 +71,8 @@ class FrameHub {
     uint32_t rtpRejected = 0;   // frames HTTP can serve but RFC 2435 cannot carry
     uint32_t noFreeSlot = 0;
     uint32_t captureFailed = 0;
+    uint32_t grabStalls = 0;    // esp_camera_fb_get() blocked > 100 ms
+    uint32_t maxGrabMs = 0;     // longest grab() wait since boot
     size_t lastSize = 0;
   };
   Stats takeStats();  // counters since the previous takeStats(), then reset
@@ -84,7 +86,6 @@ class FrameHub {
 
   FrameSlot *freeSlot();
   bool store(FrameSlot &slot, const uint8_t *data, size_t length, uint64_t captureUs);
-
   FrameSlot slots_[kSlots];
   FrameSlot *latest_ = nullptr;
   uint32_t sequence_ = 0;

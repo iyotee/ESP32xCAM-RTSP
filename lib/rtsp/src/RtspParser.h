@@ -25,6 +25,7 @@ struct Message {
   std::string_view cseq;
   std::string_view session;  // without ";timeout=..." parameters
   std::string_view transport;
+  std::string_view authorization;
   size_t contentLength = 0;
   // kInterleaved
   uint8_t channel = 0;

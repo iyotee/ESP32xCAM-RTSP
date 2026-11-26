@@ -1,11 +1,14 @@
 #include "FrameHub.h"
 
 #include <esp32-hal-log.h>
-#include <esp_heap_caps.h>
+#include <esp_timer.h>
+#include <soc/soc_caps.h>
 #include <string.h>
 
 #include "Camera.h"
+#include "Settings.h"
 #include "config.h"
+#include "mem_caps.h"
 
 namespace {
 
@@ -26,9 +29,9 @@ FrameSlot *FrameHub::freeSlot() {
 bool FrameHub::store(FrameSlot &slot, const uint8_t *data, size_t length, uint64_t captureUs) {
   if (length > slot.capacity) {
     const size_t capacity = (length + kAllocGranularity - 1) / kAllocGranularity * kAllocGranularity;
-    void *grown = heap_caps_realloc(slot.data, capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    void *grown = memcaps::realloc(slot.data, capacity);
     if (grown == nullptr) {
-      log_e("cannot allocate %u bytes of PSRAM for a frame", unsigned(capacity));
+      log_e("cannot allocate %u bytes for a frame", unsigned(capacity));
       return false;
     }
     slot.data = static_cast<uint8_t *>(grown);
@@ -69,7 +72,18 @@ void FrameHub::poll(uint64_t nowUs, bool demand) {
     ++totals_.noFreeSlot;
     return;
   }
+  // Measure grab(): a stall here means the sensor/driver is late (exposure,
+  // AE hunting, SCCB), not the network.
+  const int64_t grabStartUs = esp_timer_get_time();
   CameraFrame fb = camera::grab();
+  const uint32_t grabMs = uint32_t((esp_timer_get_time() - grabStartUs) / 1000);
+  if (grabMs > 100) {
+    ++stats_.grabStalls;
+    ++totals_.grabStalls;
+    if (grabMs > stats_.maxGrabMs) stats_.maxGrabMs = grabMs;
+    if (grabMs > totals_.maxGrabMs) totals_.maxGrabMs = grabMs;
+    log_w("camera grab blocked %u ms", unsigned(grabMs));
+  }
   if (!fb || fb->format != PIXFORMAT_JPEG || fb->len == 0) {
     ++stats_.captureFailed;
     ++totals_.captureFailed;
@@ -106,7 +120,7 @@ void FrameHub::releaseMemory() {
   for (FrameSlot &s : slots_) {
     if (s.refs != 0) continue;
     if (&s == latest_) latest_ = nullptr;
-    heap_caps_free(s.data);
+    memcaps::free(s.data);
     s = FrameSlot{};
   }
 }

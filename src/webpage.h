@@ -1,0 +1,526 @@
+#pragma once
+#include <Arduino.h>
+
+// Single-page control UI served at GET /. No external resources: it must work
+// on a camera with no internet access. Talks only to this server's own HTTP
+// API (/status, /ptz, /ptz/home, /flashlight, /settings, /mjpeg).
+static const char kIndexHtml[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32xCAM // UPLINK</title>
+<style>
+  :root {
+    --bg: #000;
+    --panel: rgb(5, 5, 8);
+    --panel-2: rgb(12, 12, 16);
+    --line: rgba(8, 145, 178, 0.22);
+    --line-hi: rgba(34, 211, 238, 0.45);
+    --cy: #22d3ee;
+    --cy-dim: #0891b2;
+    --tx: #f3f4f6;
+    --tx-dim: #67e8f9;
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, monospace;
+    background:
+      radial-gradient(1200px 500px at 70% -10%, rgba(8, 145, 178, 0.08), transparent 60%),
+      var(--bg);
+    color: var(--tx);
+    min-height: 100vh;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  ::selection { background: rgba(34, 211, 238, 0.3); }
+
+  /* ---------- top bar ---------- */
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; flex-wrap: wrap;
+    border: 1px solid var(--line);
+    background: linear-gradient(180deg, var(--panel-2), var(--panel));
+    border-radius: 8px;
+    padding: 10px 14px;
+  }
+  .brand { font-size: 15px; font-weight: 700; letter-spacing: .18em; color: var(--tx); }
+  .brand em { font-style: normal; color: var(--cy); }
+  .brand small { font-size: 10px; color: var(--cy-dim); letter-spacing: .3em; margin-left: 10px; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; }
+  .badge {
+    font-size: 9px; letter-spacing: .12em; text-transform: uppercase;
+    padding: 3px 8px; border-radius: 3px;
+    border: 1px solid var(--line); color: var(--cy-dim);
+    background: rgba(8, 145, 178, 0.08);
+    white-space: nowrap;
+  }
+  .badge b { color: var(--tx-dim); font-weight: 600; }
+  .badge.ok { border-color: rgba(74, 222, 128, 0.4); color: var(--ok); background: rgba(74,222,128,0.07); }
+  .badge.warn { border-color: rgba(251, 191, 36, 0.4); color: var(--warn); background: rgba(251,191,36,0.07); }
+  .badge.bad { border-color: rgba(248, 113, 113, 0.4); color: var(--bad); background: rgba(248,113,113,0.07); }
+  .badge.live { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 0 0 rgba(34,211,238,0); } 50% { box-shadow: 0 0 12px rgba(34,211,238,0.35); } }
+
+  /* ---------- layout ---------- */
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 300px;
+    gap: 12px;
+    flex: 1;
+    min-height: 0;
+  }
+  .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 4px 30px rgba(0,0,0,0.4);
+  }
+  .panel-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    font-size: 10px; letter-spacing: .22em; text-transform: uppercase;
+    color: var(--cy-dim);
+    background: rgba(8, 145, 178, 0.05);
+  }
+  .panel-head .tag { font-size: 8px; color: var(--cy-dim); opacity: .8; }
+  .panel-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* ---------- video ---------- */
+  .video-wrap { position: relative; flex: 1; min-height: 280px; background: #000; }
+  #video {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .video-wrap::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,0.12) 0 1px, transparent 1px 3px);
+    mix-blend-mode: overlay;
+  }
+
+  /* ---------- PTZ pad ---------- */
+  .pad {
+    display: grid;
+    grid-template-columns: repeat(3, 64px);
+    grid-template-rows: repeat(3, 64px);
+    gap: 6px;
+    justify-content: center;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .pad-btn {
+    font-family: inherit;
+    font-size: 20px;
+    color: var(--cy);
+    background: rgba(8, 145, 178, 0.08);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all .12s;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pad-btn:hover { border-color: var(--line-hi); background: rgba(34,211,238,0.12); }
+  .pad-btn:active, .pad-btn.held {
+    background: rgba(34,211,238,0.22);
+    border-color: var(--cy);
+    box-shadow: 0 0 14px rgba(34,211,238,0.3);
+    color: #fff;
+  }
+  .pad-btn.home { grid-column: 2; grid-row: 2; font-size: 16px; color: var(--tx-dim); }
+  .up { grid-column: 2; grid-row: 1; }
+  .left { grid-column: 1; grid-row: 2; }
+  .right { grid-column: 3; grid-row: 2; }
+  .down { grid-column: 2; grid-row: 3; }
+  .readout {
+    display: flex; justify-content: space-between;
+    font-size: 10px; letter-spacing: .15em; color: var(--cy-dim);
+    border-top: 1px dashed var(--line);
+    padding-top: 10px;
+  }
+  .readout b { color: var(--tx); font-weight: 600; }
+
+  /* ---------- telemetry ---------- */
+  .tel-row {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 10px; letter-spacing: .12em; color: var(--cy-dim);
+  }
+  .tel-row b { color: var(--tx); font-weight: 600; }
+  #bars { display: flex; align-items: flex-end; gap: 3px; height: 16px; }
+  #bars span { width: 5px; background: var(--line); border-radius: 1px; transition: all .2s; }
+  #bars span.on { background: var(--ok); box-shadow: 0 0 6px rgba(74,222,128,0.5); }
+
+  /* ---------- bottom controls ---------- */
+  .controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 900px) { .controls { grid-template-columns: 1fr; } }
+
+  .fld { display: block; font-size: 9px; letter-spacing: .18em; text-transform: uppercase;
+         color: var(--cy-dim); margin-bottom: 10px; }
+  .fld select, .fld input[type=text], .fld input[type=password], .fld input[type=number] {
+    width: 100%; margin-top: 5px;
+    background: #000;
+    color: var(--tx);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    padding: 7px 9px;
+    font-family: inherit; font-size: 11px; letter-spacing: .05em;
+    outline: none;
+    transition: border-color .15s;
+  }
+  .fld select:focus, .fld input:focus { border-color: var(--line-hi); }
+  .fld input[type=checkbox] { accent-color: var(--cy); margin-right: 7px; }
+  .fld output { color: var(--tx); font-size: 11px; }
+  input[type=range] {
+    width: 100%; height: 22px; margin-top: 6px;
+    accent-color: var(--cy); cursor: pointer;
+  }
+
+  .btn {
+    font-family: inherit;
+    font-size: 10px; letter-spacing: .2em; text-transform: uppercase;
+    padding: 9px 14px;
+    color: var(--cy);
+    background: rgba(34,211,238,0.07);
+    border: 1px solid rgba(34,211,238,0.4);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: all .15s;
+  }
+  .btn:hover { background: rgba(34,211,238,0.16); box-shadow: 0 0 12px rgba(34,211,238,0.2); }
+  .btn.ghost {
+    color: var(--cy-dim);
+    background: transparent;
+    border-color: var(--line);
+  }
+  .btn.ghost:hover { border-color: var(--line-hi); color: var(--tx-dim); box-shadow: none; }
+  .btn.on { color: #04121a; background: var(--cy); border-color: var(--cy); font-weight: 700; }
+  .btn-row { display: flex; gap: 8px; margin-top: 4px; }
+  .btn-row .btn { flex: 1; }
+
+  #status {
+    font-size: 9px; letter-spacing: .15em; text-transform: uppercase;
+    color: var(--cy-dim); min-height: 12px;
+    text-align: center;
+  }
+  #status.err { color: var(--bad); }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    .video-wrap { min-height: 50vw; }
+    .pad { grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">ESP32xCAM<em>//</em>UPLINK<small>CAM-01</small></div>
+  <div class="badges">
+    <span class="badge" id="b-cam">CAM <b>--</b></span>
+    <span class="badge" id="b-wifi">WIFI <b>--</b></span>
+    <span class="badge" id="b-rtsp">RTSP <b>--</b></span>
+    <span class="badge" id="b-up">UP <b>--</b></span>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="panel">
+    <div class="panel-head">Video Feed <span class="tag" id="stream-tag">MJPEG /STATUS</span></div>
+    <div class="video-wrap"><img id="video" src="/mjpeg" alt="camera stream"></div>
+  </section>
+
+  <aside class="side">
+    <section class="panel">
+      <div class="panel-head">PTZ Control <span class="tag">HOLD TO MOVE</span></div>
+      <div class="panel-body">
+        <div class="pad">
+          <button class="pad-btn up"    data-vx="0"  data-vy="-1" aria-label="haut">&#9650;</button>
+          <button class="pad-btn left"  data-vx="-1" data-vy="0"  aria-label="gauche">&#9664;</button>
+          <button class="pad-btn home"  id="pad-home" aria-label="recentre">&#8962;</button>
+          <button class="pad-btn right" data-vx="1"  data-vy="0"  aria-label="droite">&#9654;</button>
+          <button class="pad-btn down"  data-vx="0"  data-vy="1"  aria-label="bas">&#9660;</button>
+        </div>
+        <div class="readout">
+          <span>PAN <b id="pan-deg">--</b>&deg;</span>
+          <span>TILT <b id="tilt-deg">--</b>&deg;</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">Telemetry <span class="tag">LIVE</span></div>
+      <div class="panel-body">
+        <div class="tel-row"><span>CAPTURE FPS</span><b id="t-fps">--</b></div>
+        <div class="tel-row"><span>R&Eacute;SOLUTION</span><b id="t-res">--</b></div>
+        <div class="tel-row"><span>SIGNAL</span>
+          <span style="display:flex;align-items:center;gap:8px"><span id="bars"><i></i><i></i><i></i><i></i></span><b id="rssi">-- dBm</b></span>
+        </div>
+        <div class="tel-row"><span>RTSP CLIENTS</span><b id="t-rtsp">--</b></div>
+        <div class="tel-row"><span>FRAMES CAPTURED</span><b id="t-frames">--</b></div>
+        <div class="tel-row"><span>LAST FRAME</span><b id="t-size">--</b></div>
+        <div class="tel-row"><span>FREE HEAP</span><b id="t-heap">--</b></div>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<section class="controls">
+  <div class="panel">
+    <div class="panel-head">Image <span class="tag">PERSIST NVS</span></div>
+    <div class="panel-body">
+      <label class="fld">R&eacute;solution
+        <select id="res"></select>
+      </label>
+      <label class="fld">Qualit&eacute; JPEG <output id="q-val">--</output></label>
+      <input type="range" id="quality" min="2" max="63" value="10">
+      <label class="fld">Port RTSP
+        <input type="number" id="rtspport" min="1" max="65535">
+      </label>
+      <div class="btn-row"><button class="btn" id="btn-img">Appliquer</button></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">S&eacute;curit&eacute; <span class="tag">RTSP DIGEST / HTTP BASIC</span></div>
+    <div class="panel-body">
+      <label class="fld"><input type="checkbox" id="auth"> Exiger login / mot de passe</label>
+      <label class="fld">Utilisateur
+        <input type="text" id="user" maxlength="24" autocomplete="off">
+      </label>
+      <label class="fld">Mot de passe
+        <input type="password" id="pass" maxlength="48" autocomplete="new-password">
+      </label>
+      <div class="btn-row"><button class="btn" id="btn-sec">Appliquer</button></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">Contr&ocirc;les <span class="tag">PERIPH&Eacute;RICS</span></div>
+    <div class="panel-body">
+      <div class="btn-row">
+        <button class="btn ghost" id="btn-flash">Lampe : OFF</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn ghost" id="btn-reload">Recharger la page</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div id="status"></div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var resSel = $('res'), quality = $('quality'), qVal = $('q-val'),
+      authCb = $('auth'), userIn = $('user'), passIn = $('pass'),
+      portIn = $('rtspport'),
+      statusEl = $('status');
+
+  function api(path) {
+    return fetch(path, {cache: 'no-store'}).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    });
+  }
+  function say(msg, err) {
+    statusEl.textContent = msg || '';
+    statusEl.className = err ? 'err' : '';
+  }
+
+  /* ---------- PTZ : pad directionnel, appui long = mouvement continu ---------- */
+  var held = {};          // "vx,vy" -> true
+  var curPan = 90, curTilt = 90;
+  var SPEED = 0.8;
+
+  function sendVel() {
+    var vx = 0, vy = 0;
+    for (var k in held) {
+      var p = k.split(',');
+      vx += Number(p[0]); vy += Number(p[1]);
+    }
+    // clamp diagonal to unit length
+    var m = Math.max(Math.abs(vx), Math.abs(vy));
+    if (m > 1) { vx /= m; vy /= m; }
+    api('/ptz?panvel=' + (vx * SPEED).toFixed(2) + '&tiltvel=' + (vy * SPEED).toFixed(2))
+      .catch(function () {});
+  }
+  function releaseAll() {
+    held = {};
+    document.querySelectorAll('.pad-btn.held').forEach(function (b) {
+      b.classList.remove('held');
+    });
+    api('/ptz?panvel=0&tiltvel=0').catch(function () {});
+  }
+  document.querySelectorAll('.pad-btn[data-vx]').forEach(function (btn) {
+    var key = btn.dataset.vx + ',' + btn.dataset.vy;
+    function down(e) {
+      e.preventDefault();
+      held[key] = true;
+      btn.classList.add('held');
+      sendVel();
+    }
+    function up() {
+      if (!held[key]) return;
+      delete held[key];
+      btn.classList.remove('held');
+      sendVel();
+    }
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointerleave', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  });
+  window.addEventListener('blur', releaseAll);
+  // Re-send the velocity while a direction is held: one lost UDP-free HTTP
+  // request must not leave the servo running forever.
+  setInterval(function () {
+    var any = false;
+    for (var k in held) { any = true; break; }
+    if (any) sendVel();
+  }, 400);
+  $('pad-home').addEventListener('click', function () {
+    releaseAll();
+    api('/ptz/home').then(function (s) {
+      if (typeof s.pan === 'number') { curPan = s.pan; $('pan-deg').textContent = s.pan; }
+      if (typeof s.tilt === 'number') { curTilt = s.tilt; $('tilt-deg').textContent = s.tilt; }
+    }).catch(function () {});
+  });
+
+  /* ---------- Flashlight ---------- */
+  var flashOn = false;
+  $('btn-flash').addEventListener('click', function () {
+    api('/flashlight?on=' + (flashOn ? 0 : 1)).then(function (s) {
+      flashOn = !!(s && s.on);
+      var b = $('btn-flash');
+      b.textContent = 'Lampe : ' + (flashOn ? 'ON' : 'OFF');
+      b.className = 'btn ghost' + (flashOn ? ' on' : '');
+    }).catch(function () { say('flash KO', true); });
+  });
+  $('btn-reload').addEventListener('click', function () { location.reload(); });
+
+  /* ---------- Réglages image ---------- */
+  quality.addEventListener('input', function () { qVal.textContent = quality.value; });
+  $('btn-img').addEventListener('click', function () {
+    api('/settings?framesize=' + resSel.value +
+        '&quality=' + quality.value +
+        '&rtspport=' + portIn.value)
+      .then(function () { say('image appliquée'); })
+      .catch(function () { say('réglage refusé', true); });
+  });
+
+  /* ---------- Sécurité ---------- */
+  $('btn-sec').addEventListener('click', function () {
+    var q = '/settings?auth=' + (authCb.checked ? 1 : 0) +
+            '&user=' + encodeURIComponent(userIn.value) +
+            '&pass=' + encodeURIComponent(passIn.value);
+    api(q).then(function () {
+      passIn.value = '';
+      say('sécurité enregistrée');
+    }).catch(function () { say('réglage refusé', true); });
+  });
+
+  /* ---------- Chargement initial des réglages ---------- */
+  api('/settings').then(function (s) {
+    if (!resSel.options.length && s.frameSizes) {
+      s.frameSizes.forEach(function (f) {
+        var o = document.createElement('option');
+        o.value = f.v; o.textContent = f.n;
+        resSel.appendChild(o);
+      });
+      if (s.maxFrameSize) {
+        for (var i = resSel.options.length - 1; i >= 0; i--) {
+          if (parseInt(resSel.options[i].value) > s.maxFrameSize) resSel.remove(i);
+        }
+      }
+    }
+    if (typeof s.frameSize === 'number') resSel.value = String(s.frameSize);
+    if (typeof s.quality === 'number') { quality.value = s.quality; qVal.textContent = s.quality; }
+    if (typeof s.rtspPort === 'number') portIn.value = s.rtspPort;
+
+    if (typeof s.auth === 'boolean') authCb.checked = s.auth;
+    if (typeof s.user === 'string') userIn.value = s.user;
+  }).catch(function () {});
+
+  /* ---------- Poll /status ---------- */
+  function fmtUp(sec) {
+    var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+    return (h < 10 ? '0' : '') + h + ':' + (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+  }
+  var lastCap = -1, lastCapT = 0;
+  function poll() {
+    api('/status').then(function (s) {
+      say('');
+      // fps = delta of the cumulative capture counter between two polls.
+      var now = Date.now();
+      if (s.frames && typeof s.frames.captured === 'number') {
+        if (lastCap >= 0 && now > lastCapT) {
+          $('t-fps').textContent =
+            ((s.frames.captured - lastCap) * 1000 / (now - lastCapT)).toFixed(1);
+        }
+        lastCap = s.frames.captured;
+        lastCapT = now;
+      }
+      if (s.image && s.image.w) $('t-res').textContent = s.image.w + 'x' + s.image.h;
+      var cam = $('b-cam');
+      cam.textContent = 'CAM ';
+      cam.className = 'badge ' + (s.camera && s.camera.running ? 'ok live' : 'bad');
+      var rb = document.createElement('b'); rb.textContent = s.camera && s.camera.running ? 'LIVE' : 'DOWN';
+      cam.appendChild(rb);
+      $('b-rtsp').innerHTML = 'RTSP <b>:' + (s.image ? s.image.rtspPort : '--') + '</b>';
+
+      var rssi = s.net && s.net.rssi;
+      $('b-wifi').innerHTML = 'WIFI <b>' + (typeof rssi === 'number' ? rssi + ' dBm' : '--') + '</b>';
+      var lvl = typeof rssi === 'number'
+        ? (rssi >= -50 ? 4 : rssi >= -60 ? 3 : rssi >= -70 ? 2 : rssi >= -80 ? 1 : 0) : 0;
+      var bars = $('bars').children;
+      for (var i = 0; i < bars.length; i++) bars[i].className = i < lvl ? 'on' : '';
+      $('rssi').textContent = typeof rssi === 'number' ? rssi + ' dBm' : '--';
+
+      $('t-rtsp').textContent = s.net ? s.net.rtspSessions : '--';
+      $('t-frames').textContent = s.frames ? s.frames.captured : '--';
+      $('t-size').textContent = s.frames && s.frames.lastSize ? (s.frames.lastSize / 1024).toFixed(1) + ' KB' : '--';
+      $('t-heap').textContent = s.mem ? (s.mem.heap / 1024).toFixed(0) + ' KB' : '--';
+
+      var ub = $('b-up');
+      ub.innerHTML = 'UP <b>' + (s.sys ? fmtUp(s.sys.uptimeS) : '--') + '</b>';
+
+      if (s.ptz) {
+        curPan = s.ptz.pan; curTilt = s.ptz.tilt;
+        $('pan-deg').textContent = s.ptz.pan;
+        $('tilt-deg').textContent = s.ptz.tilt;
+      }
+      if (s.flash) {
+        flashOn = !!s.flash.on;
+        var b = $('btn-flash');
+        b.textContent = 'Lampe : ' + (flashOn ? 'ON' : 'OFF');
+        b.className = 'btn ghost' + (flashOn ? ' on' : '');
+      }
+    }).catch(function () {
+      say('camera injoignable', true);
+      $('b-cam').className = 'badge bad';
+    });
+  }
+  poll();
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>
+)rawliteral";

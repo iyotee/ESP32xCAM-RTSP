@@ -83,7 +83,7 @@ def main():
     threading.Thread(target=serve, args=(listener, pkts), daemon=True).start()
 
     ff = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "warning", "-rtsp_transport", "tcp",
-                         "-i", f"rtsp://127.0.0.1:{port}/stream=0", "-f", "framemd5", "-"],
+                         "-i", f"rtsp://127.0.0.1:{port}/live/ch00_0", "-f", "framemd5", "-"],
                         capture_output=True, timeout=60)
     ref = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", jpeg, "-f", "framemd5", "-"],
                          capture_output=True, timeout=60)

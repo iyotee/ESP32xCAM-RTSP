@@ -1,6 +1,7 @@
 #include "Ptz.h"
 
 #include <Arduino.h>
+#include <driver/ledc.h>
 
 #include "config.h"
 
@@ -10,13 +11,19 @@ namespace {
 constexpr int kPanPin = cfg::kPanServoPin;
 constexpr int kTiltPin = cfg::kTiltServoPin;
 constexpr int kHomeDeg = cfg::kServoHomeDeg;
-constexpr int kLedcResolution = 14;  // 50 Hz -> 16384 ticks per 20 ms period
+constexpr ledc_timer_bit_t kDutyResolution = LEDC_TIMER_14_BIT;
+// The camera XCLK owns LEDC_TIMER_0/LEDC_CHANNEL_0 on ESP32/S2; keep the
+// servos on timer 1 and channels 1/2 so the two never fight over a timer.
+constexpr ledc_timer_t kTimer = LEDC_TIMER_1;
+constexpr ledc_channel_t kPanChannel = LEDC_CHANNEL_1;
+constexpr ledc_channel_t kTiltChannel = LEDC_CHANNEL_2;
+constexpr ledc_mode_t kMode = LEDC_LOW_SPEED_MODE;
 
 bool gRunning = false;
+bool gPanAttached = false;
+bool gTiltAttached = false;
 int gPanDeg = kHomeDeg;
 int gTiltDeg = kHomeDeg;
-int gPanChannel = -1;
-int gTiltChannel = -1;
 float gVelPan = 0.0f;   // ONVIF space -1..1
 float gVelTilt = 0.0f;
 uint32_t gLastPollMs = 0;
@@ -28,17 +35,48 @@ int clampDeg(int deg) { return deg < 0 ? 0 : (deg > 180 ? 180 : deg); }
 uint32_t dutyForDeg(int deg) {
   const float pulseUs = float(cfg::kServoMinPulseUs) +
                         float(cfg::kServoMaxPulseUs - cfg::kServoMinPulseUs) * deg / 180.0f;
-  return uint32_t(pulseUs * ((1 << kLedcResolution) - 1) / 20000.0f);
+  return uint32_t(pulseUs * ((1 << kDutyResolution) - 1) / 20000.0f);
 }
 
 void writeServos() {
-  if (gPanChannel >= 0) ledcWrite(gPanChannel, dutyForDeg(gPanDeg));
-  if (gTiltChannel >= 0) ledcWrite(gTiltChannel, dutyForDeg(gTiltDeg));
+  if (gPanAttached) {
+    ledc_set_duty(kMode, kPanChannel, dutyForDeg(gPanDeg));
+    ledc_update_duty(kMode, kPanChannel);
+  }
+  if (gTiltAttached) {
+    ledc_set_duty(kMode, kTiltChannel, dutyForDeg(gTiltDeg));
+    ledc_update_duty(kMode, kTiltChannel);
+  }
+}
+
+bool configureTimer() {
+  ledc_timer_config_t timer = {};
+  timer.speed_mode = kMode;
+  timer.duty_resolution = kDutyResolution;
+  timer.timer_num = kTimer;
+  timer.freq_hz = 50;
+  timer.clk_cfg = LEDC_AUTO_CLK;
+  return ledc_timer_config(&timer) == ESP_OK;
+}
+
+bool attachChannel(int pin, ledc_channel_t channel) {
+  ledc_channel_config_t ch = {};
+  ch.gpio_num = pin;
+  ch.speed_mode = kMode;
+  ch.channel = channel;
+  ch.intr_type = LEDC_INTR_DISABLE;
+  ch.timer_sel = kTimer;
+  ch.duty = 0;
+  ch.hpoint = 0;
+  ch.sleep_mode = LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
+  return ledc_channel_config(&ch) == ESP_OK;
 }
 
 void attach() {
-  gPanChannel = ledcAttach(kPanPin, 50, kLedcResolution);
-  gTiltChannel = ledcAttach(kTiltPin, 50, kLedcResolution);
+  if (kPanPin < 0 && kTiltPin < 0) return;
+  if (!configureTimer()) return;
+  if (kPanPin >= 0) gPanAttached = attachChannel(kPanPin, kPanChannel);
+  if (kTiltPin >= 0) gTiltAttached = attachChannel(kTiltPin, kTiltChannel);
 }
 
 }  // namespace
@@ -46,7 +84,7 @@ void attach() {
 bool begin() {
   if (gRunning) return true;
   attach();
-  if (gPanChannel < 0 || gTiltChannel < 0) return false;
+  if (!gPanAttached && !gTiltAttached) return false;
   gVelPan = gVelTilt = 0.0f;
   gLastPollMs = millis();
   home();

@@ -68,7 +68,7 @@ def main():
     ap.add_argument("--fps", type=float, default=10.0)
     args = ap.parse_args()
 
-    url = f"rtsp://{args.ip}:8554/stream=0"
+    url = f"rtsp://{args.ip}:8554/live/ch00_0"
     results, threads = {}, []
     for i in range(args.tcp):
         threads.append(threading.Thread(target=run_ffmpeg, args=(f"rtsp-tcp-{i}", url, "tcp", args.seconds, results)))

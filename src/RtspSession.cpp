@@ -5,7 +5,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Auth.h"
 #include "Rtcp.h"
+#include "Settings.h"
 #include "config.h"
 
 namespace {
@@ -29,6 +31,7 @@ void RtspSession::open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs
   lastActivityMs_ = nowMs;
   state_ = State::kInit;
   sessionId_[0] = '\0';
+  snprintf(nonce_, sizeof(nonce_), "%08X%08X", unsigned(esp_random()), unsigned(esp_random()));
   dropFrame();
   packetCount_ = 0;
   char ip[16];
@@ -182,6 +185,18 @@ void RtspSession::handle(const rtsp::Message &m, uint64_t nowUs, const RtspShare
   }
   log_d("RTSP %.*s %.*s", svLen(m.method, 16), m.method.data(), svLen(m.uri, kMaxUri), m.uri.data());
   const std::string_view method = m.method;
+  // Digest auth (RFC 2617): OPTIONS stays open for discovery, every other
+  // method needs valid credentials when stream protection is enabled.
+  if (method != "OPTIONS" && settings::streamAuth() &&
+      !auth::digestOk(method, m.uri, m.authorization, settings::rtspUser(), settings::rtspPass(),
+                      nonce_)) {
+    char hdr[192];
+    snprintf(hdr, sizeof(hdr),
+             "WWW-Authenticate: Digest realm=\"%s\", nonce=\"%s\", qop=\"auth\", algorithm=MD5\r\n",
+             cfg::kAuthRealm, nonce_);
+    respond(m, 401, "Unauthorized", hdr);
+    return;
+  }
   if (method == "OPTIONS") {
     respond(m, 200, "OK", "Public: OPTIONS, DESCRIBE, SETUP, PLAY, PAUSE, TEARDOWN, GET_PARAMETER\r\n");
   } else if (method == "DESCRIBE") {
@@ -241,7 +256,7 @@ void RtspSession::handleDescribe(const rtsp::Message &m) {
   }
   char headers[160];
   snprintf(headers, sizeof(headers), "Content-Type: application/sdp\r\nContent-Base: rtsp://%s:%u/%s/\r\n", ip,
-           unsigned(cfg::kRtspPort), cfg::kRtspPath);
+           unsigned(settings::rtspPort()), cfg::kRtspPath);
   respond(m, 200, "OK", headers, sdp, size_t(sdpLen));
 }
 
@@ -306,7 +321,8 @@ void RtspSession::handlePlay(const rtsp::Message &m, uint64_t nowUs) {
   char headers[240];
   snprintf(headers, sizeof(headers),
            "Session: %s;timeout=%u\r\nRange: npt=0.000-\r\nRTP-Info: url=rtsp://%s:%u/%s/%s;seq=%u;rtptime=%u\r\n",
-           sessionId_, unsigned(cfg::kRtspSessionTimeoutS), ip, unsigned(cfg::kRtspPort), cfg::kRtspPath, kTrack,
+           sessionId_, unsigned(cfg::kRtspSessionTimeoutS), ip, unsigned(settings::rtspPort()), cfg::kRtspPath,
+           kTrack,
            unsigned(packetizer_.nextSequence()), unsigned(rtpTimeAt(nowUs)));
   respond(m, 200, "OK", headers);
   if (state_ != State::kPlaying) {

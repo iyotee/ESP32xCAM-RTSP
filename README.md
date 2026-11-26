@@ -141,23 +141,39 @@ specifies. Compared on the same board:
 
 ## 🔌 Supported hardware
 
-| Board | Sensor | Status |
-|---|---|---|
-| **AI-Thinker ESP32-CAM** | OV2640 | ✅ Supported, validated on hardware |
-| ESP32-S3 camera boards (Freenove, XIAO ESP32S3 Sense, ESP32-S3-EYE…) | OV2640 / OV3660 / OV5640 | 🗓️ Planned — see [Roadmap](#-roadmap) |
-| ESP32-C3 / ESP32-C6 | — | ❌ No camera interface |
+The firmware is multi-board: `include/board_pins.h` selects the camera pinout
+(and the flash/PTZ pins when the board has them) at compile time with
+`-DCAMERA_MODEL_*`. Each PlatformIO environment below already sets the right
+profile.
+
+| Environment | Board | Sensor | Status |
+|---|---|---|---|
+| `esp32cam` | **AI-Thinker ESP32-CAM** | OV2640 | ✅ Supported, validated on hardware |
+| `esp32s3cam` / `esp32s3cam-8mb` | Generic ESP32-S3 CAM (40-pin header, 16 MB / 8 MB flash) | OV2640 / OV3660 / OV5640 | ✅ Profile included — validate on your board |
+| `freenove_esp32_s3_wroom` | Freenove ESP32-S3 WROOM | OV2640 / OV5640 | ✅ Profile included |
+| `seeed_xiao_esp32s3_sense` | Seeed XIAO ESP32S3 Sense | OV2640 | ✅ Profile included |
+| `lilygo_t_camera_s3` | LilyGO T-Camera S3 | OV2640 / OV5640 | ✅ Profile included |
+| `m5stack_unit_cam` | M5Stack Unit CAM | OV2640 | ✅ Profile included |
+| `m5stack_unit_cams3` | M5Stack Unit CamS3 | OV5640 | ✅ Profile included |
+| `esp32s3_cam_lcd` | ESP32-S3 CAM LCD (Maple Eye) | OV2640 | ✅ Profile included |
+| `adafruit_pycamera_s3` | Adafruit PyCamera S3 / MEMENTO | OV5640 | ✅ Profile included |
+| `dfrobot_romeo_esp32s3` / `dfrobot_firebeetle2_esp32s3` | DFRobot Romeo / FireBeetle2 ESP32-S3 | OV2640 | ✅ Profile included |
+| Other `CAMERA_MODEL_*` profiles | WROVER-KIT, ESP-EYE, M5Stack variants, TTGO T-Journal, XIAO, ESP32-S2 CAM… | OV2640 / OV3660 / OV5640 | ✅ Profiles in `board_pins.h` — add an env or `-D` flag |
+| ESP32-C3 / ESP32-C6 | — | — | ❌ No camera interface |
 
 **Requirements**
 
-- An ESP32 with **PSRAM** (the AI-Thinker module has 4 MB). Frame buffers live in
-  PSRAM; the camera is not started without it.
-- **4 MB flash** with the OTA layout of [`partitions_ota.csv`](partitions_ota.csv)
-  (two 1.25 MB application slots).
+- **4 MB flash** minimum with the OTA layout of [`partitions_ota.csv`](partitions_ota.csv)
+  (two 1.25 MB application slots). Larger flashes (8/16 MB) reuse the same table.
+- **PSRAM is recommended but not mandatory.** With PSRAM the camera streams at
+  `kFrameSize` (SVGA) with driver double-buffering; without PSRAM the firmware
+  falls back to QVGA in internal RAM automatically.
 - A **stable 5 V / ≥ 1 A power supply**. Most "random reboot" or "camera init failed"
   reports on ESP32-CAM boards are power problems.
 - A **2.4 GHz** WiFi network (the ESP32 has no 5 GHz radio).
 - For the very first flash: a USB-to-serial adapter (FTDI, CH340, CP2102) or an
-  ESP32-CAM-MB programmer board.
+  ESP32-CAM-MB programmer board (ESP32 classic), or the board's own USB port
+  (ESP32-S3 native USB / UART0).
 
 ---
 
@@ -189,27 +205,33 @@ Edit `include/secrets.h` (it is ignored by git):
 
 ### 3. Build and flash over USB (first time)
 
-Wire the adapter (5 V, GND, U0R ← TX, U0T → RX), connect **GPIO0 to GND**, reset the
-board, then:
+Pick the environment that matches your board (see [Supported hardware](#-supported-hardware)):
 
 ```bash
-pio run -e esp32cam -t upload
+pio run -e esp32cam -t upload        # AI-Thinker ESP32-CAM
+pio run -e esp32s3cam -t upload      # generic ESP32-S3 CAM, 16 MB flash
+pio run -e esp32s3cam-8mb -t upload  # generic ESP32-S3 CAM, 8 MB flash
+pio run -e <other-env> -t upload     # any other supported board
 pio device monitor
 ```
 
-Remove the GPIO0 jumper and press reset. The serial log shows the address:
+For an AI-Thinker board without USB, wire the adapter (5 V, GND, U0R ← TX, U0T →
+RX), connect **GPIO0 to GND**, reset the board, upload, then remove the jumper and
+press reset. Most ESP32-S3 boards flash directly over their USB port.
+
+The serial log shows the board profile, sensor and address:
 
 ```text
 [I] ESP32xCAM-RTSP/2.0 starting, reset reason 1
 [I] WiFi connected, IP 192.168.1.173, RSSI -58 dBm
-[I] camera ready: PID 0x26, framesize 11, quality 20
-[I] ready: rtsp://192.168.1.173:8554/stream=0  http://192.168.1.173/mjpeg
+[I] camera ready: OV2640 (PSRAM), board AI-Thinker ESP32-CAM, framesize 11, quality 10
+[I] ready: rtsp://192.168.1.173:8554/live/ch00_0  http://192.168.1.173/mjpeg
 ```
 
 ### 4. Watch the stream
 
 ```bash
-ffplay -rtsp_transport tcp rtsp://192.168.1.173:8554/stream=0
+ffplay -rtsp_transport tcp rtsp://192.168.1.173:8554/live/ch00_0
 ```
 
 or open `http://192.168.1.173/` in a browser.
@@ -222,15 +244,28 @@ All later updates can be done [over the air](#-ota-firmware-updates).
 
 | Service | URL / port | Notes |
 |---|---|---|
-| RTSP stream | `rtsp://<ip>:8554/stream=0` | TCP interleaved or UDP; track control `track1` |
+| RTSP stream | `rtsp://<ip>:8554/live/ch00_0` | TCP interleaved or UDP; track control `track1` |
 | RTP / RTCP (UDP mode) | server ports `6970` / `6971` | shared by all UDP sessions |
 | HTTP MJPEG | `http://<ip>/mjpeg` | `multipart/x-mixed-replace`, CORS enabled |
 | Snapshot | `http://<ip>/jpg` | one JPEG, `Content-Length` set |
-| Status page | `http://<ip>/` | live preview, session count |
+| Status page | `http://<ip>/` | live preview, PTZ, settings |
+| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `auth`, `user`, `frameSizes[]` |
+| Settings change | `GET http://<ip>/settings?framesize=N&quality=N&auth=0|1&user=..&pass=..` | applied live, persisted in NVS |
 | OTA upload page | `http://<ip>:3232/` | HTTP Basic auth |
 | OTA upload endpoint | `POST http://<ip>:3232/upload` | multipart field `firmware` |
 
 The device also registers the DHCP hostname **`esp32xcam`**.
+
+### Runtime settings (web UI or `/settings`)
+
+- **Resolution & JPEG quality** can be changed without reflashing: QVGA → UXGA
+  (limited to QVGA on boards without PSRAM). Persisted in NVS.
+- **Stream protection** (`auth=1`): RTSP requires **Digest** authentication
+  (RFC 2617, realm `esp32xcam`) and HTTP requires **Basic** — same credentials,
+  set from the *Sécurité* card of the web page or `user=`/`pass=` on
+  `/settings`. `OPTIONS` stays open for discovery; `POST /onvif/` stays open for
+  NVR clients. Note this authenticates access only — RTSP has no practical TLS
+  mode, so the video remains readable on the local network.
 
 ---
 
@@ -246,17 +281,17 @@ traverses NAT/firewalls.
 
 ```bash
 # Live preview
-ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay rtsp://<ip>:8554/stream=0
+ffplay -rtsp_transport tcp -fflags nobuffer -flags low_delay rtsp://<ip>:8554/live/ch00_0
 
 # Inspect the stream
-ffprobe -rtsp_transport tcp rtsp://<ip>:8554/stream=0
+ffprobe -rtsp_transport tcp rtsp://<ip>:8554/live/ch00_0
 #   Stream #0:0: Video: mjpeg (Baseline), yuvj422p(pc, bt470bg/unknown/unknown), 800x600 [SAR 1:1 DAR 4:3], 10 fps, 25 tbr, 90k tbn
 
 # Record without re-encoding (MJPEG in Matroska)
-ffmpeg -rtsp_transport tcp -i rtsp://<ip>:8554/stream=0 -c copy camera.mkv
+ffmpeg -rtsp_transport tcp -i rtsp://<ip>:8554/live/ch00_0 -c copy camera.mkv
 
 # Transcode to H.264 HLS (e.g. for a web backend)
-ffmpeg -rtsp_transport tcp -i rtsp://<ip>:8554/stream=0 \
+ffmpeg -rtsp_transport tcp -i rtsp://<ip>:8554/live/ch00_0 \
        -c:v libx264 -preset veryfast -tune zerolatency -pix_fmt yuv420p -g 20 \
        -f hls -hls_time 2 -hls_list_size 6 -hls_flags delete_segments stream.m3u8
 ```
@@ -265,12 +300,12 @@ ffmpeg -rtsp_transport tcp -i rtsp://<ip>:8554/stream=0 \
 <details>
 <summary><b>VLC</b></summary>
 
-*Media → Open Network Stream* → `rtsp://<ip>:8554/stream=0`.
+*Media → Open Network Stream* → `rtsp://<ip>:8554/live/ch00_0`.
 To force TCP: *Tools → Preferences → Input / Codecs → Live555 stream transport → RTP over RTSP (TCP)*,
 or from the command line:
 
 ```bash
-vlc --rtsp-tcp rtsp://<ip>:8554/stream=0
+vlc --rtsp-tcp rtsp://<ip>:8554/live/ch00_0
 ```
 </details>
 
@@ -280,7 +315,7 @@ vlc --rtsp-tcp rtsp://<ip>:8554/stream=0
 ```yaml
 streams:
   esp32xcam:
-    - rtsp://<ip>:8554/stream=0#timeout=15
+    - rtsp://<ip>:8554/live/ch00_0#timeout=15
     # Optional H.264 version for WebRTC / browsers:
     - ffmpeg:esp32xcam#video=h264
 ```
@@ -293,7 +328,7 @@ streams:
 go2rtc:
   streams:
     esp32xcam:
-      - rtsp://<ip>:8554/stream=0
+      - rtsp://<ip>:8554/live/ch00_0
       - "ffmpeg:esp32xcam#video=h264"
 
 cameras:
@@ -318,7 +353,7 @@ cameras:
 | Field | Value |
 |---|---|
 | Still image URL | `http://<ip>/jpg` |
-| Stream source URL | `rtsp://<ip>:8554/stream=0` |
+| Stream source URL | `rtsp://<ip>:8554/live/ch00_0` |
 | RTSP transport protocol | TCP |
 
 Or with the MJPEG integration in `configuration.yaml`:
@@ -341,7 +376,7 @@ front of it and let it pull a single session:
 ```yaml
 paths:
   esp32xcam:
-    source: rtsp://<ip>:8554/stream=0
+    source: rtsp://<ip>:8554/live/ch00_0
     rtspTransport: tcp
     sourceOnDemand: yes
 ```
@@ -356,7 +391,7 @@ paths:
 
   ```python
   import cv2
-  cap = cv2.VideoCapture("rtsp://<ip>:8554/stream=0", cv2.CAP_FFMPEG)
+  cap = cv2.VideoCapture("rtsp://<ip>:8554/live/ch00_0", cv2.CAP_FFMPEG)
   ok, frame = cap.read()
   ```
 
@@ -376,7 +411,9 @@ All settings are compile-time constants, split in two files:
 |---|---|---|
 | [`include/secrets.h`](include/secrets.h.example) | WiFi and OTA credentials, optional BSSID lock | ❌ ignored |
 | [`include/config.h`](include/config.h) | camera, streaming, network and robustness settings | ✅ |
-| [`include/board_pins.h`](include/board_pins.h) | camera pin map (AI-Thinker) | ✅ |
+| [`include/board_pins.h`](include/board_pins.h) | camera pin map + board peripherals, per `CAMERA_MODEL_*` profile | ✅ |
+| [`include/mem_caps.h`](include/mem_caps.h) | PSRAM-first allocation with internal-RAM fallback | ✅ |
+| `platformio.ini` | one `[env:*]` per supported board, each setting its `CAMERA_MODEL_*` | ✅ |
 
 ### `include/secrets.h`
 
@@ -400,7 +437,7 @@ The build fails with an explicit message if `secrets.h` is missing.
 | `kFrameBufferCount` | `2` | driver frame buffers in PSRAM |
 | `kTargetFps` | `10` | capture and stream rate |
 | `kRtspPort` | `8554` | RTSP listening port |
-| `kRtspPath` | `"stream=0"` | stream path (`rtsp://<ip>:8554/stream=0`) |
+| `kRtspPath` | `"live/ch00_0"` | stream path (`rtsp://<ip>:8554/live/ch00_0`) |
 | `kMaxRtspSessions` | `4` | simultaneous RTSP sessions; extra clients get `503` |
 | `kRtspSessionTimeoutS` | `60` | session timeout advertised to clients |
 | `kRtpServerPort` | `6970` | UDP RTP port (RTCP = +1) |
@@ -410,6 +447,26 @@ The build fails with an explicit message if `secrets.h` is missing.
 | `kOtaPort` | `3232` | OTA port |
 | `kSendStallTimeoutMs` | `1500` | a client that accepts no data for this long is dropped |
 | `kClientIdleTimeoutMs` | `120000` | idle timeout for clients without keep-alive / RTCP |
+| `kNoPsramFrameSize` / `kNoPsramJpegBufferSize` | `FRAMESIZE_QVGA` / `96 KB` | degraded capture settings used when no PSRAM is found |
+
+### Board profiles
+
+`board_pins.h` contains one compile-time profile per board. Each profile defines:
+
+- the DVP/SCCB camera pins consumed by `src/Camera.cpp`;
+- `board::kFlashLed`, `board::kPanServo`, `board::kTiltServo` — the optional
+  flashlight LED and PTZ servo pins (`-1` disables the feature).
+
+`config.h` copies those values into `cfg::kFlashPin`, `cfg::kPanServoPin` and
+`cfg::kTiltServoPin`, so the AI-Thinker keeps its flash LED on GPIO4 and PTZ on
+GPIO12/13 while other boards simply have no PTZ/flashlight. To add a new board,
+add a `CAMERA_MODEL_*` branch in `board_pins.h` (copy the pinout from the board
+vendor or `esp32-camera`/Arduino `camera_pins.h`) and an `[env:*]` in
+`platformio.ini` with `-DCAMERA_MODEL_*`.
+
+Some boards (e.g. Adafruit PyCamera) route the camera SCCB through an existing
+I2C bus instead of dedicated SDA/SCL pins; the profile sets `kSccbI2cPort` and
+`Camera.cpp` initializes `Wire` before `esp_camera_init()`.
 
 ### Choosing resolution and quality
 
@@ -521,7 +578,8 @@ ESP32xCAM-RTSP/
 ├── include/
 │   ├── config.h              all tunables (constexpr, namespace cfg)
 │   ├── secrets.h.example     template for WiFi / OTA credentials
-│   └── board_pins.h          camera pin map
+│   ├── board_pins.h          camera pin map + board peripherals (CAMERA_MODEL_*)
+│   └── mem_caps.h            PSRAM-first / internal-RAM frame allocation
 ├── lib/                      platform-independent, unit-tested
 │   ├── rtpjpeg/
 │   │   ├── JpegScan          JPEG parser, RFC 2435 validation, scan extraction
@@ -546,7 +604,7 @@ ESP32xCAM-RTSP/
 ├── tools/                    FFmpeg-based validation scripts
 ├── .github/workflows/ci.yml  build + size check + unit tests
 ├── partitions_ota.csv        4 MB layout with two OTA slots
-└── platformio.ini            esp32cam + native environments
+└── platformio.ini            one environment per supported board + native tests
 ```
 
 ### Design decisions
@@ -570,8 +628,8 @@ ESP32xCAM-RTSP/
 |---|---|---|
 | Firmware image | flash (1.25 MB OTA slot) | ~1.1 MB |
 | Static RAM (`.data` + `.bss`) | internal DRAM | ~95 KB of 320 KB |
-| Driver frame buffers (×2) | PSRAM | allocated by the camera driver |
-| FrameHub slots (×4) | PSRAM | grown on demand in 16 KB steps |
+| Driver frame buffers (×2) | PSRAM, or internal DRAM in no-PSRAM fallback | allocated by the camera driver |
+| FrameHub slots (×4) | PSRAM, or internal DRAM in no-PSRAM fallback | grown on demand in 16 KB steps |
 | Per RTSP session | internal DRAM (static) | ~11 KB (1 KB rx, 8 KB tx, 1.4 KB UDP packet) |
 | Per HTTP client | internal DRAM (static) | ~1.5 KB |
 
@@ -585,7 +643,7 @@ ESP32xCAM-RTSP/
 | Method | Behaviour |
 |---|---|
 | `OPTIONS` | lists supported methods in `Public:` |
-| `DESCRIBE` | returns the SDP, with `Content-Base: rtsp://<ip>:8554/stream=0/` |
+| `DESCRIBE` | returns the SDP, with `Content-Base: rtsp://<ip>:8554/live/ch00_0/` |
 | `SETUP` | accepts `RTP/AVP/TCP;interleaved=a-b` or `RTP/AVP[/UDP];client_port=a-b`; replies with `ssrc=` and `Session: <id>;timeout=60` |
 | `PLAY` | starts from the newest frame; replies with `Range` and `RTP-Info` (`seq`, `rtptime`) |
 | `PAUSE` | stops sending, keeps the session |
@@ -710,8 +768,8 @@ Two FFmpeg checks are included in [`tools/`](tools/):
 |---|---|
 | The build says `include/secrets.h is missing` | Copy `include/secrets.h.example` to `include/secrets.h` and set your WiFi and OTA credentials. |
 | WiFi does not connect | Use a 2.4 GHz network and verify the SSID and password in `secrets.h`. Check the serial log for the connection status. |
-| `camera init failed` or no video | Verify the AI-Thinker pin map, camera ribbon, PSRAM, and a stable 5 V power supply. Camera initialization is retried every 5 seconds; inspect the serial log for subsequent status. |
-| RTSP works but a viewer shows no frames | Try TCP transport and `rtsp://<ip>:8554/stream=0`. The ESP32-CAM serves at most four RTSP sessions. |
+| `camera init failed` or no video | Build the environment matching your board (`pio run -e <env>`), check the camera ribbon and the `CAMERA_MODEL_*` profile in `board_pins.h`, verify PSRAM/flash type on ESP32-S3, and use a stable 5 V supply. Without PSRAM the firmware streams QVGA from internal RAM; the serial log shows `OV2640 (internal)` when the fallback is active. Camera init is retried every 5 s. |
+| RTSP works but a viewer shows no frames | Try TCP transport and `rtsp://<ip>:8554/live/ch00_0`. The ESP32-CAM serves at most four RTSP sessions. |
 | MJPEG or snapshots stop responding | The HTTP server allows two clients. Disconnect unused viewers, then retry `/mjpeg` or `/jpg`. |
 | OTA authentication fails | Use the `OTA_USERNAME` and `OTA_PASSWORD` from the local `secrets.h`. The OTA page and upload endpoint are on port `3232`. |
 | OTA upload fails or the board rolls back | Check the serial log and firmware size. The binary must fit the 1,310,720-byte OTA slot, and the partition table must match the one already flashed. |
@@ -753,9 +811,9 @@ table or to install an image built for a different layout.
 
 ## 🗺️ Roadmap
 
-- ESP32-S3 camera-board support (including boards with OV2640, OV3660, and OV5640
-  sensors).
-- Additional hardware validation beyond the AI-Thinker ESP32-CAM.
+- Hardware validation of the ESP32-S3 board profiles on real devices.
+- More `CAMERA_MODEL_*` profiles for niche ESP32-CAM clones.
+- Optional runtime board detection where the pinout allows it.
 
 See [Supported hardware](#-supported-hardware) for current status.
 

@@ -20,8 +20,10 @@ jobs:
         run: pio test -e native
 
   firmware:
-    name: Firmware build (ESP32-CAM)
+    name: Firmware build (ESP32 camera boards)
     runs-on: ubuntu-latest
+    env:
+      ENVS: esp32cam esp32s3cam esp32s3cam-8mb freenove_esp32_s3_wroom seeed_xiao_esp32s3_sense m5stack_unit_cams3 esp32s3_cam_lcd adafruit_pycamera_s3 lilygo_t_camera_s3 dfrobot_romeo_esp32s3 dfrobot_firebeetle2_esp32s3
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,13 +38,18 @@ jobs:
       - name: Use placeholder credentials
         run: cp include/secrets.h.example include/secrets.h
       - name: Build
-        run: pio run -e esp32cam
+        run: |
+          for env in ${{ env.ENVS }}; do
+            pio run -e "$env"
+          done
       - name: Check OTA slot size
         run: |
-          size=$(stat -c %s .pio/build/esp32cam/firmware.bin)
-          echo "firmware.bin: $size bytes (OTA slot: 1310720)"
-          test "$size" -le 1310720
+          for env in ${{ env.ENVS }}; do
+            size=$(stat -c %s ".pio/build/$env/firmware.bin")
+            echo "$env firmware.bin: $size bytes (OTA slot: 1310720)"
+            test "$size" -le 1310720
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware-esp32cam
-          path: .pio/build/esp32cam/firmware.bin
+          name: firmware-esp32-camera
+          path: .pio/build/*/firmware.bin

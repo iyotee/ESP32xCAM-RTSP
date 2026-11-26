@@ -9,12 +9,14 @@
 #include <esp_timer.h>
 
 #include "Camera.h"
+#include "Flashlight.h"
 #include "FrameHub.h"
 #include "HttpMjpegServer.h"
 #include "OtaServer.h"
 #include "OnvifDiscovery.h"
 #include "Ptz.h"
 #include "RtspServer.h"
+#include "Settings.h"
 #include "WifiLink.h"
 #include "config.h"
 
@@ -61,6 +63,7 @@ void setup() {
   Serial.begin(115200);
   log_i("%s starting, reset reason %d", cfg::kServerName, int(esp_reset_reason()));
 
+  settings::begin();  // NVS: frame size, quality, stream credentials
   wifilink::begin();
   if (!wifilink::waitConnected(kWifiBootTimeoutMs)) {
     // A new image that cannot join the network must not stay installed.
@@ -72,9 +75,11 @@ void setup() {
   // be fixed remotely.
   gOta.begin();
   ptz::begin();  // servos may be absent: non-fatal
+  flashlight::begin();
   onvifdiscovery::begin();
 
   gStreaming = gRtsp.begin() && gHttp.begin();
+  gHttp.setRtspRebind([] { return gRtsp.rebind(); });
   if (!gStreaming) log_e("cannot open listening sockets");
 
   gLastCameraTryMs = millis();
@@ -85,8 +90,8 @@ void setup() {
     gImageConfirmed = true;
   }
   gLastStatsMs = millis();
-  log_i("ready: rtsp://%s:%u/%s  http://%s/mjpeg", WiFi.localIP().toString().c_str(), unsigned(cfg::kRtspPort),
-        cfg::kRtspPath, WiFi.localIP().toString().c_str());
+  log_i("ready: rtsp://%s:%u/%s  http://%s/mjpeg", WiFi.localIP().toString().c_str(),
+        unsigned(settings::rtspPort()), cfg::kRtspPath, WiFi.localIP().toString().c_str());
 }
 
 void loop() {

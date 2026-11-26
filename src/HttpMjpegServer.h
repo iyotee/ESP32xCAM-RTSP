@@ -6,6 +6,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <functional>
+
 #include "FrameHub.h"
 #include "config.h"
 #include "net/Outbox.h"
@@ -15,6 +17,8 @@ class HttpMjpegServer {
  public:
   bool begin();
   void end();
+  // Called when /settings changes the RTSP port: rebind the listener.
+  void setRtspRebind(std::function<bool()> fn) { rtspRebind_ = std::move(fn); }
   void poll(uint32_t nowMs, FrameHub &hub, size_t rtspSessions);
   bool wantsFrames() const;
 
@@ -30,7 +34,7 @@ class HttpMjpegServer {
     FrameRef frame;
     uint32_t lastSequence = 0;
     uint32_t sinceMs = 0;
-    uint8_t *onvifBody = nullptr;  // PSRAM, allocated on first POST /onvif
+    uint8_t *onvifBody = nullptr;  // allocated on first POST /onvif
     uint16_t onvifLen = 0;
     uint16_t onvifGot = 0;
   };
@@ -43,4 +47,5 @@ class HttpMjpegServer {
 
   net::Socket listener_;
   Client clients_[cfg::kMaxHttpClients];
+  std::function<bool()> rtspRebind_;
 };

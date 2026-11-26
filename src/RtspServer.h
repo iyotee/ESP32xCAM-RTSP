@@ -13,6 +13,9 @@
 class RtspServer {
  public:
   bool begin();
+  // Rebinds only the TCP listener on settings::rtspPort(). Active sessions
+  // keep streaming; new connections use the new port.
+  bool rebind();
   void end();
   void poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub);
   bool wantsFrames() const;
