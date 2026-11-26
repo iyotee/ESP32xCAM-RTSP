@@ -437,6 +437,9 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       <input type="range" id="gain" min="0" max="255" value="0">
       <label class="fld">Comp. EV <output id="o-ael">--</output></label>
       <input type="range" id="ael" min="-2" max="2" value="0">
+      <div style="font-size:9px;color:var(--cy-dim);letter-spacing:.08em;margin:-4px 0 4px">
+        Exposition/Gain manuels ⇒ AEC/AGC se d&eacute;cochent automatiquement.
+      </div>
       <label class="fld"><input type="checkbox" id="awb"> Balance blancs auto (AWB)</label>
       <label class="fld"><input type="checkbox" id="awbg"> Gain AWB manuel</label>
       <label class="fld"><input type="checkbox" id="aec" checked> Exposition auto (AEC)</label>
@@ -704,6 +707,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       el.addEventListener('input', function () {
         var o = $('o-' + id);
         if (o) o.textContent = el.value;
+        // Manual exposure/gain only take effect with the auto loops off.
+        if (id === 'expo' && aecCb.checked) { aecCb.checked = false; queueSensor(); }
+        if (id === 'gain' && agcCb.checked) { agcCb.checked = false; queueSensor(); }
+        if (id === 'awbg' && awbgCb.checked && awbCb.checked) { awbCb.checked = false; }
         queueSensor();
       });
       el.addEventListener('change', queueSensor);
