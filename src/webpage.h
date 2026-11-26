@@ -733,7 +733,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     if (force || nearBottom) logBox.scrollTop = logBox.scrollHeight;
   }
   function pullLogs() {
-    if (logPaused) return;
+    if (logPaused || document.hidden) return;
     fetch('/logs?since=' + logPos, {cache: 'no-store'}).then(function (r) {
       return r.text().then(function (t) {
         return {t: t, pos: parseInt(r.headers.get('X-Log-Pos'), 10)};
@@ -767,7 +767,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     }).catch(function () {});
   }
   pullLogs();
-  setInterval(pullLogs, 1500);
+  setInterval(pullLogs, 2500);
   $('btn-logpause').addEventListener('click', function () {
     logPaused = !logPaused;
     this.classList.toggle('on', logPaused);
