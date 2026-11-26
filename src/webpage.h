@@ -218,6 +218,31 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   #status.err { color: var(--bad); }
 
+  /* ---------- modal ---------- */
+  .modal {
+    position: fixed; inset: 0; z-index: 50;
+    display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.78);
+    backdrop-filter: blur(3px);
+    padding: 16px;
+  }
+  .modal.open { display: flex; }
+  .modal-card {
+    width: 100%; max-width: 430px; max-height: 86vh; overflow-y: auto;
+    background: var(--panel-2);
+    border: 1px solid var(--line-hi);
+    border-radius: 10px;
+    box-shadow: 0 0 44px rgba(34,211,238,0.18);
+  }
+  .modal-x {
+    margin-left: auto;
+    font-family: inherit; font-size: 14px; line-height: 1;
+    color: var(--cy-dim); background: transparent;
+    border: 1px solid var(--line); border-radius: 4px;
+    padding: 4px 10px; cursor: pointer;
+  }
+  .modal-x:hover { color: var(--tx); border-color: var(--line-hi); }
+
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
     .video-wrap { min-height: 50vw; }
@@ -301,38 +326,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         <label style="font-size:11px;color:var(--dim);margin-left:10px"><input type="checkbox" id="hflip"> Horizontal</label>
       </div>
       <div class="btn-row"><button class="btn" id="btn-img">Appliquer</button></div>
-      <details style="margin-top:8px">
-        <summary style="cursor:pointer;font-size:11px;color:var(--dim);letter-spacing:.08em">CAPTEUR</summary>
-        <div class="panel-body" style="padding:8px 0 0">
-          <label class="fld">Effet
-            <select id="effect">
-              <option value="0">Normal</option><option value="1">N&amp;B</option>
-              <option value="2">N&eacute;gatif</option><option value="3">S&eacute;pia</option>
-              <option value="4">Bleu-ish</option><option value="5">Vert-ish</option>
-              <option value="6">Rouge-ish</option>
-            </select>
-          </label>
-          <label class="fld">Luminosit&eacute; <output id="o-bri">--</output></label>
-          <input type="range" id="bri" min="-2" max="2" value="0">
-          <label class="fld">Contraste <output id="o-con">--</output></label>
-          <input type="range" id="con" min="-2" max="2" value="0">
-          <label class="fld">Saturation <output id="o-sat">--</output></label>
-          <input type="range" id="sat" min="-2" max="2" value="0">
-          <label class="fld">Netteté <output id="o-shr">--</output></label>
-          <input type="range" id="shr" min="-2" max="2" value="0">
-          <label class="fld">Exposition (ms) <output id="o-expo">--</output></label>
-          <input type="range" id="expo" min="0" max="1200" value="0">
-          <label class="fld">Gain AGC <output id="o-gain">--</output></label>
-          <input type="range" id="gain" min="0" max="255" value="0">
-          <label class="fld">Comp. EV <output id="o-ael">--</output></label>
-          <input type="range" id="ael" min="-2" max="2" value="0">
-          <label class="fld"><input type="checkbox" id="awb"> Balance blancs auto (AWB)</label>
-          <label class="fld"><input type="checkbox" id="awbg"> Gain AWB manuel</label>
-          <label class="fld"><input type="checkbox" id="aec" checked> Exposition auto (AEC)</label>
-          <label class="fld"><input type="checkbox" id="agc" checked> Gain auto (AGC)</label>
-          <div class="btn-row"><button class="btn" id="btn-sensor">Appliquer capteur</button></div>
-        </div>
-      </details>
+      <button class="btn ghost" id="btn-sensor-open" style="width:100%;margin-top:8px">Capteur&hellip;</button>
     </div>
   </div>
 
@@ -387,13 +381,49 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     <div class="panel-head">Logs <span class="tag">/logs</span></div>
     <div class="panel-body">
       <div class="btn-row">
-        <button class="btn ghost" id="btn-logs">Afficher</button>
+        <button class="btn" id="btn-logview">Console /logs</button>
         <button class="btn ghost" id="btn-logclr">Effacer</button>
       </div>
-      <pre id="logs" style="display:none;font-size:9px;line-height:1.35;color:var(--tx);background:rgba(0,0,0,.35);padding:8px;border-radius:6px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;margin:6px 0 0"></pre>
     </div>
   </div>
 </section>
+
+<div class="modal" id="sensor-modal">
+  <div class="modal-card">
+    <div class="panel-head">Capteur <span class="tag">LIVE / NVS</span>
+      <button class="modal-x" id="sensor-close" aria-label="fermer">&#10005;</button>
+    </div>
+    <div class="panel-body">
+      <label class="fld">Effet
+        <select id="effect">
+          <option value="0">Normal</option><option value="1">N&amp;B</option>
+          <option value="2">N&eacute;gatif</option><option value="3">S&eacute;pia</option>
+          <option value="4">Bleu-ish</option><option value="5">Vert-ish</option>
+          <option value="6">Rouge-ish</option>
+        </select>
+      </label>
+      <label class="fld">Luminosit&eacute; <output id="o-bri">--</output></label>
+      <input type="range" id="bri" min="-2" max="2" value="0">
+      <label class="fld">Contraste <output id="o-con">--</output></label>
+      <input type="range" id="con" min="-2" max="2" value="0">
+      <label class="fld">Saturation <output id="o-sat">--</output></label>
+      <input type="range" id="sat" min="-2" max="2" value="0">
+      <label class="fld">Nett&eacute; <output id="o-shr">--</output></label>
+      <input type="range" id="shr" min="-2" max="2" value="0">
+      <label class="fld">Exposition (ms) <output id="o-expo">--</output></label>
+      <input type="range" id="expo" min="0" max="1200" value="0">
+      <label class="fld">Gain AGC <output id="o-gain">--</output></label>
+      <input type="range" id="gain" min="0" max="255" value="0">
+      <label class="fld">Comp. EV <output id="o-ael">--</output></label>
+      <input type="range" id="ael" min="-2" max="2" value="0">
+      <label class="fld"><input type="checkbox" id="awb"> Balance blancs auto (AWB)</label>
+      <label class="fld"><input type="checkbox" id="awbg"> Gain AWB manuel</label>
+      <label class="fld"><input type="checkbox" id="aec" checked> Exposition auto (AEC)</label>
+      <label class="fld"><input type="checkbox" id="agc" checked> Gain auto (AGC)</label>
+      <div class="btn-row"><button class="btn" id="btn-sensor">Appliquer capteur</button></div>
+    </div>
+  </div>
+</div>
 
 <div id="status"></div>
 
@@ -580,24 +610,27 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   });
   $('btn-files').addEventListener('click', loadFiles);
 
-  /* ---------- Logs ---------- */
-  var logsOpen = false;
-  $('btn-logs').addEventListener('click', function () {
-    logsOpen = !logsOpen;
-    var pre = $('logs');
-    pre.style.display = logsOpen ? 'block' : 'none';
-    if (logsOpen) {
-      fetch('/logs', {cache: 'no-store'}).then(function (r) { return r.text(); }).then(function (t) {
-        pre.textContent = t || '(vide)';
-        pre.scrollTop = pre.scrollHeight;
-      }).catch(function () {});
-    }
+  /* ---------- Logs : console dédiée dans un nouvel onglet ---------- */
+  $('btn-logview').addEventListener('click', function () {
+    window.open('/logview', '_blank');
   });
   $('btn-logclr').addEventListener('click', function () {
     api('/logs?clear=1').then(function () {
-      $('logs').textContent = '';
       say('logs effacés');
     }).catch(function () {});
+  });
+
+  /* ---------- Modale capteur (ne touche pas la page -> flux préservé) ---------- */
+  var sensorModal = $('sensor-modal');
+  function openSensor() { sensorModal.classList.add('open'); }
+  function closeSensor() { sensorModal.classList.remove('open'); }
+  $('btn-sensor-open').addEventListener('click', openSensor);
+  $('sensor-close').addEventListener('click', closeSensor);
+  sensorModal.addEventListener('click', function (e) {
+    if (e.target === sensorModal) closeSensor();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') closeSensor();
   });
 
   /* ---------- Réglages image ---------- */

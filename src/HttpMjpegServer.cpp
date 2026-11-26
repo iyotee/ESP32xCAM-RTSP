@@ -364,8 +364,62 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     c.rxLen = 0;
     c.mode = Mode::kOnvifRx;
     return;
+  } else if (isGet(c.rx, "/logview")) {
+    // Standalone log console: auto-refreshes /logs every 2 s.
+    static const char page[] = R"rawliteral(
+<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32xCAM // LOGS</title>
+<style>
+body{margin:0;background:#04060a;color:#9fe8c0;font:12px/1.55 ui-monospace,Consolas,monospace;display:flex;flex-direction:column;height:100vh}
+header{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid rgba(34,211,238,.25);background:#070b12;flex-wrap:wrap}
+h1{font-size:11px;letter-spacing:.25em;color:#22d3ee;margin:0;font-weight:700}
+button,a{font:inherit;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:#67e8f9;background:transparent;border:1px solid rgba(34,211,238,.35);border-radius:4px;padding:6px 12px;cursor:pointer;text-decoration:none}
+button:hover,a:hover{border-color:#22d3ee;color:#fff}
+#stat{margin-left:auto;font-size:9px;color:#5b7a8c;letter-spacing:.15em}
+#wrap{flex:1;overflow:auto;padding:10px 14px}
+.lE{color:#ff7b72}.lW{color:#fbbf24}.lI{color:#9fe8c0}.lD{color:#5b7a8c}.lV{color:#5b7a8c}
+</style></head><body>
+<header><h1>ESP32xCAM // CONSOLE</h1>
+<button id="pause">Pause</button><button id="clear">Effacer</button>
+<a href="/">&#8592; UPLINK</a><span id="stat">live</span></header>
+<div id="wrap"><pre id="log"></pre></div>
+<script>
+var log=document.getElementById('log'),paused=false,t=null,n=0;
+function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function paint(t){
+  var cls=function(s){
+    if(/\[E\]/.test(s))return'lE';if(/\[W\]/.test(s))return'lW';
+    if(/\[I\]/.test(s))return'lI';if(/\[D\]/.test(s)||/\[V\]/.test(s))return'lD';return''};
+  return t.split('\n').map(function(s){var c=cls(s);return c?'<span class="'+c+'">'+esc(s)+'</span>':esc(s)}).join('\n');
+}
+function pull(){
+  fetch('/logs',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
+    if(paused)return;n++;document.getElementById('stat').textContent='live · '+n+' polls';
+    log.innerHTML=paint(t||'(vide)');
+    window.scrollTo(0,document.body.scrollHeight);
+    document.getElementById('wrap').scrollTop=document.getElementById('wrap').scrollHeight;
+  }).catch(function(){document.getElementById('stat').textContent='erreur fetch';});
+}
+pull();t=setInterval(pull,2000);
+document.getElementById('pause').onclick=function(){
+  paused=!paused;this.textContent=paused?'Reprendre':'Pause';
+  document.getElementById('stat').textContent=paused?'en pause':'live';
+};
+document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(pull)};
+</script></body></html>
+)rawliteral";
+    const int hn = snprintf(response, sizeof(response),
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                            "Cache-Control: no-store\r\nConnection: close\r\n"
+                            "Content-Length: %u\r\n\r\n",
+                            unsigned(sizeof(page) - 1));
+    c.out.append(response, size_t(hn));
+    c.out.append(page, sizeof(page) - 1);
+    c.mode = Mode::kClosing;
+    return;
   } else if (isGet(c.rx, "/logs")) {
-    // Last ~24 KB of firmware log (ESP_LOG hook), as plain text.
+    // Last ~24 KB of firmware log (ESP_LOG + Arduino log_* via wrap), plain text.
     char clv[8];
     if (queryParam(c.rx, "clear", clv, sizeof(clv)) != nullptr && atoi(clv) != 0) {
       logcap::clear();

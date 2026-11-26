@@ -22,8 +22,8 @@ volatile size_t gHead = 0;   // next write position (wraps)
 volatile size_t gFill = 0;   // bytes stored, saturates at gCap
 bool gInstalled = false;
 
-void append(const char *s, size_t n) {
-  if (gBuf == nullptr) return;
+void appendRaw(const char *s, size_t n) {
+  if (gBuf == nullptr || gCap == 0) return;
   for (size_t i = 0; i < n; ++i) {
     gBuf[gHead] = uint8_t(s[i]);
     gHead = (gHead + 1) % gCap;
@@ -34,13 +34,31 @@ void append(const char *s, size_t n) {
 int captureVprintf(const char *fmt, va_list ap) {
   char line[384];
   const int n = vsnprintf(line, sizeof(line), fmt, ap);
-  if (n > 0) append(line, size_t(n) < sizeof(line) ? size_t(n) : sizeof(line) - 1);
+  if (n > 0) appendRaw(line, size_t(n) < sizeof(line) ? size_t(n) : sizeof(line) - 1);
   // Keep the UART console output identical to the default handler.
   esp_rom_printf("%s", line);
   return n;
 }
 
 }  // namespace
+
+void feed(const char *s, size_t n) { appendRaw(s, n); }
+
+// Arduino's log_i/w/e/d/v do NOT go through esp_log: they call log_printf ->
+// log_printfv -> ets_printf. --wrap=log_printfv (see platformio.ini) routes
+// every Arduino log line through here so the ring buffer sees everything.
+#if defined(ARDUINO)
+extern "C" int __real_log_printfv(const char *format, va_list arg);
+extern "C" int __wrap_log_printfv(const char *format, va_list arg) {
+  va_list copy;
+  va_copy(copy, arg);
+  char line[512];
+  const int n = vsnprintf(line, sizeof(line), format, copy);
+  va_end(copy);
+  if (n > 0) feed(line, size_t(n) < sizeof(line) ? size_t(n) : sizeof(line) - 1);
+  return __real_log_printfv(format, arg);
+}
+#endif
 
 void begin() {
   if (gInstalled) return;
