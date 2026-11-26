@@ -450,7 +450,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     api('/settings?framesize=' + resSel.value +
         '&quality=' + quality.value +
         '&rtspport=' + portIn.value +
-        '&path=' + encodeURIComponent(pathIn.value)
+        '&path=' + encodeURIComponent(pathIn.value))
       .then(function () { say('image appliquée'); })
       .catch(function () { say('réglage refusé', true); });
   });
