@@ -87,7 +87,7 @@ void FrameHub::poll(uint64_t nowUs, bool demand) {
   if (!fb || fb->format != PIXFORMAT_JPEG || fb->len == 0) {
     ++stats_.captureFailed;
     ++totals_.captureFailed;
-    nextCaptureUs_ = nowUs + settings::framePeriodUs() / 4;
+    nextCaptureUs_ = nowUs + cfg::kFramePeriodUs / 4;
     return;
   }
   // The driver stamps the frame with esp_timer time at VSYNC. RTP timestamps
@@ -105,9 +105,9 @@ void FrameHub::poll(uint64_t nowUs, bool demand) {
   stats_.lastSize = slot->length;
   totals_.lastSize = slot->length;
   // Fixed cadence without bursts: if we fell behind, restart from now.
-  nextCaptureUs_ += settings::framePeriodUs();
-  if (nextCaptureUs_ + settings::framePeriodUs() < nowUs || nextCaptureUs_ > nowUs + settings::framePeriodUs()) {
-    nextCaptureUs_ = nowUs + settings::framePeriodUs();
+  nextCaptureUs_ += cfg::kFramePeriodUs;
+  if (nextCaptureUs_ + cfg::kFramePeriodUs < nowUs || nextCaptureUs_ > nowUs + cfg::kFramePeriodUs) {
+    nextCaptureUs_ = nowUs + cfg::kFramePeriodUs;
   }
 }
 

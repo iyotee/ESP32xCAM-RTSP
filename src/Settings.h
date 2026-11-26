@@ -16,8 +16,6 @@ framesize_t frameSize();
 int jpegQuality();
 uint16_t rtspPort();
 const String &rtspPath();      // e.g. "live/ch00_0" (no leading slash)
-uint8_t targetFps();            // frame-rate cap, 1..30
-uint32_t framePeriodUs();       // 1e6 / targetFps
 bool streamAuth();              // when true, RTSP requires Digest and HTTP requires Basic
 
 const String &rtspUser();
@@ -32,7 +30,6 @@ bool setFrameSize(int frameSize);
 bool setJpegQuality(int quality);
 bool setRtspPort(int port);          // 1..65535, persisted; applied by RtspServer::rebind
 bool setRtspPath(const String &path);  // sanitized "a/b/c" token, persisted
-bool setTargetFps(int fps);          // 1..30
 bool setServoPins(int panGpio, int tiltGpio);  // -1..48, must not hit camera pins
 void setStreamAuth(bool enabled);
 void setCredentials(const String &user, const String &pass);

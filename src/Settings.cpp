@@ -16,7 +16,6 @@ framesize_t gFrameSize = cfg::kFrameSize;
 int gJpegQuality = cfg::kJpegQuality;
 uint16_t gRtspPort = cfg::kRtspPort;
 String gRtspPath = cfg::kRtspPath;
-uint8_t gTargetFps = cfg::kTargetFps;
 int gPanPin = cfg::kPanServoPin;
 int gTiltPin = cfg::kTiltServoPin;
 bool gStreamAuth = false;
@@ -37,7 +36,6 @@ void save() {
   prefs.putUChar("jq", uint8_t(gJpegQuality));
   prefs.putUShort("rport", gRtspPort);
   prefs.putString("path", gRtspPath);
-  prefs.putUChar("fps", gTargetFps);
   prefs.putChar("ppan", int8_t(gPanPin));
   prefs.putChar("ptilt", int8_t(gTiltPin));
   prefs.putBool("auth", gStreamAuth);
@@ -74,8 +72,6 @@ bool begin() {
   gRtspPort = rp > 0 && rp <= 65535 ? uint16_t(rp) : cfg::kRtspPort;
   gRtspPath = loadString("path", cfg::kRtspPath);
   if (gRtspPath.length() == 0 || gRtspPath.length() > kMaxPathLen) gRtspPath = cfg::kRtspPath;
-  const int fps = prefs.getUChar("fps", cfg::kTargetFps);
-  gTargetFps = fps >= 1 && fps <= 30 ? uint8_t(fps) : uint8_t(cfg::kTargetFps);
   const int pan = prefs.getChar("ppan", int8_t(cfg::kPanServoPin));
   const int tilt = prefs.getChar("ptilt", int8_t(cfg::kTiltServoPin));
   if (pan >= -1 && pan <= 48 && !pinOwnedByBoard(pan)) gPanPin = pan;
@@ -85,8 +81,8 @@ bool begin() {
   gPass = loadString("pass", "");
   if (gUser.length() > kMaxUserLen) gUser = gUser.substring(0, kMaxUserLen);
   if (gPass.length() > kMaxPassLen) gPass = gPass.substring(0, kMaxPassLen);
-  log_i("settings: framesize %d, quality %d, port %u, path %s, fps %u, auth %d, user %s",
-        int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(), unsigned(gTargetFps),
+  log_i("settings: framesize %d, quality %d, port %u, path %s, auth %d, user %s",
+        int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
         int(gStreamAuth), gUser.c_str());
   return true;
 }
@@ -95,8 +91,6 @@ framesize_t frameSize() { return gFrameSize; }
 int jpegQuality() { return gJpegQuality; }
 uint16_t rtspPort() { return gRtspPort; }
 const String &rtspPath() { return gRtspPath; }
-uint8_t targetFps() { return gTargetFps; }
-uint32_t framePeriodUs() { return 1000000UL / gTargetFps; }
 bool streamAuth() { return gStreamAuth; }
 const String &rtspUser() { return gUser; }
 const String &rtspPass() { return gPass; }
@@ -153,13 +147,6 @@ bool setRtspPath(const String &path) {
   return true;
 }
 
-bool setTargetFps(int fps) {
-  if (fps < 1 || fps > 30) return false;
-  gTargetFps = uint8_t(fps);
-  save();
-  return true;
-}
-
 bool setServoPins(int panGpio, int tiltGpio) {
   if (panGpio < -1 || panGpio > 48 || tiltGpio < -1 || tiltGpio > 48) return false;
   if (panGpio >= 0 && pinOwnedByBoard(panGpio)) return false;
@@ -177,7 +164,6 @@ void factoryReset() {
   gJpegQuality = cfg::kJpegQuality;
   gRtspPort = cfg::kRtspPort;
   gRtspPath = cfg::kRtspPath;
-  gTargetFps = cfg::kTargetFps;
   gPanPin = cfg::kPanServoPin;
   gTiltPin = cfg::kTiltServoPin;
   gStreamAuth = false;

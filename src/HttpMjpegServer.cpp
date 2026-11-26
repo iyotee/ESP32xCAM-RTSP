@@ -139,7 +139,7 @@ size_t settingsJson(char *out, size_t cap) {
                                FRAMESIZE_UXGA};
   int n = snprintf(out, cap,
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
-                   "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\",\"targetFps\":%u,"
+                   "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\","
                    "\"panPin\":%d,\"tiltPin\":%d,"
                    "\"maxFrameSize\":%d,\"psram\":%s,"
                    "\"frameSizes\":[",
@@ -148,7 +148,7 @@ size_t settingsJson(char *out, size_t cap) {
                    camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
                    settings::streamAuth() ? "true" : "false", settings::rtspUser().c_str(),
                    unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
-                   unsigned(settings::targetFps()), settings::panPin(), settings::tiltPin(),
+                   settings::panPin(), settings::tiltPin(),
                    int(settings::maxFrameSize()),
                    memcaps::hasPsram() ? "true" : "false");
   for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]) && size_t(n) < cap; ++i) {
@@ -251,7 +251,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            "\"panPin\":%d,\"tiltPin\":%d},"
                            "\"flash\":{\"running\":%s,\"on\":%s},"
                            "\"image\":{\"frameSize\":%d,\"quality\":%d,\"auth\":%s,"
-                           "\"rtspPort\":%u,\"rtspPath\":\"%s\",\"fps\":%u,\"w\":%d,\"h\":%d}}\n",
+                           "\"rtspPort\":%u,\"rtspPath\":\"%s\",\"w\":%d,\"h\":%d}}\n",
                            camera::running() ? "true" : "false", unsigned(camera::sensorPid()),
                            camera::lastInitError(), static_cast<unsigned long>(t.captured),
                            unsigned(t.lastSize), static_cast<unsigned long>(t.captureFailed),
@@ -271,8 +271,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            int(camera::running() ? camera::frameSize() : settings::frameSize()),
                            camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
                            settings::streamAuth() ? "true" : "false",
-                           unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
-                           unsigned(settings::targetFps()), iw, ih);
+                           unsigned(settings::rtspPort()), settings::rtspPath().c_str(), iw, ih);
     n = snprintf(response, sizeof(response),
                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
                  "Content-Length: %d\r\n\r\n%s",
@@ -373,9 +372,6 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     }
     if (ok && (p = queryParam(c.rx, "path", val, sizeof(val))) != nullptr) {
       ok = settings::setRtspPath(String(p));
-    }
-    if (ok && (p = queryParam(c.rx, "fps", val, sizeof(val))) != nullptr) {
-      ok = settings::setTargetFps(atoi(p));
     }
     if (ok) {
       char pv[16], tv[16];

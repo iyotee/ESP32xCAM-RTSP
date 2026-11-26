@@ -293,12 +293,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       <label class="fld">Suffixe URL RTSP
         <input type="text" id="rtsppath" maxlength="48" placeholder="live/ch00_0" autocomplete="off">
       </label>
-      <label class="fld">FPS cible
-        <select id="fps">
-          <option>5</option><option>10</option><option>15</option>
-          <option>24</option><option>30</option>
-        </select>
-      </label>
       <div class="fld" style="margin-bottom:0">STREAM URL<br>
         <span id="stream-url" style="color:var(--tx);font-size:10px;word-break:break-all">--</span>
       </div>
@@ -331,10 +325,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         <button class="btn ghost" id="btn-snap">Snapshot</button>
       </div>
       <div class="btn-row">
-        <button class="btn ghost" id="btn-reload">Recharger</button>
         <button class="btn ghost" id="btn-reboot">Red&eacute;marrer</button>
-      </div>
-      <div class="btn-row">
         <button class="btn ghost" id="btn-factory">Reset usine</button>
       </div>
     </div>
@@ -349,7 +340,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   var $ = function (id) { return document.getElementById(id); };
   var resSel = $('res'), quality = $('quality'), qVal = $('q-val'),
       authCb = $('auth'), userIn = $('user'), passIn = $('pass'),
-      portIn = $('rtspport'), pathIn = $('rtsppath'), fpsSel = $('fps'),
+      portIn = $('rtspport'), pathIn = $('rtsppath'),
       panIn = $('panpin'), tiltIn = $('tiltpin'),
       statusEl = $('status');
 
@@ -434,7 +425,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       b.className = 'btn ghost' + (flashOn ? ' on' : '');
     }).catch(function () { say('flash KO', true); });
   });
-  $('btn-reload').addEventListener('click', function () { location.reload(); });
   $('btn-snap').addEventListener('click', function () { window.open('/jpg', '_blank'); });
   $('btn-reboot').addEventListener('click', function () {
     if (!confirm('Redémarrer la caméra ?')) return;
@@ -460,8 +450,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     api('/settings?framesize=' + resSel.value +
         '&quality=' + quality.value +
         '&rtspport=' + portIn.value +
-        '&path=' + encodeURIComponent(pathIn.value) +
-        '&fps=' + fpsSel.value)
+        '&path=' + encodeURIComponent(pathIn.value)
       .then(function () { say('image appliquée'); })
       .catch(function () { say('réglage refusé', true); });
   });
@@ -495,7 +484,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     if (typeof s.quality === 'number') { quality.value = s.quality; qVal.textContent = s.quality; }
     if (typeof s.rtspPort === 'number') portIn.value = s.rtspPort;
     if (typeof s.rtspPath === 'string') pathIn.value = s.rtspPath;
-    if (typeof s.targetFps === 'number') fpsSel.value = String(s.targetFps);
     if (typeof s.panPin === 'number') panIn.value = s.panPin;
     if (typeof s.tiltPin === 'number') tiltIn.value = s.tiltPin;
 
