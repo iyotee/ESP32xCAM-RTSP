@@ -3,13 +3,12 @@
 #include <Arduino.h>
 #include <driver/ledc.h>
 
+#include "Settings.h"
 #include "config.h"
 
 namespace ptz {
 namespace {
 
-constexpr int kPanPin = cfg::kPanServoPin;
-constexpr int kTiltPin = cfg::kTiltServoPin;
 constexpr int kHomeDeg = cfg::kServoHomeDeg;
 constexpr ledc_timer_bit_t kDutyResolution = LEDC_TIMER_14_BIT;
 // The camera XCLK owns LEDC_TIMER_0/LEDC_CHANNEL_0 on ESP32/S2; keep the
@@ -73,10 +72,23 @@ bool attachChannel(int pin, ledc_channel_t channel) {
 }
 
 void attach() {
-  if (kPanPin < 0 && kTiltPin < 0) return;
+  const int panPin = settings::panPin();
+  const int tiltPin = settings::tiltPin();
+  if (panPin < 0 && tiltPin < 0) return;
   if (!configureTimer()) return;
-  if (kPanPin >= 0) gPanAttached = attachChannel(kPanPin, kPanChannel);
-  if (kTiltPin >= 0) gTiltAttached = attachChannel(kTiltPin, kTiltChannel);
+  if (panPin >= 0) gPanAttached = attachChannel(panPin, kPanChannel);
+  if (tiltPin >= 0) gTiltAttached = attachChannel(tiltPin, kTiltChannel);
+}
+
+void detach() {
+  if (gPanAttached) {
+    ledc_stop(kMode, kPanChannel, 0);
+    gPanAttached = false;
+  }
+  if (gTiltAttached) {
+    ledc_stop(kMode, kTiltChannel, 0);
+    gTiltAttached = false;
+  }
 }
 
 }  // namespace
@@ -91,6 +103,12 @@ bool begin() {
   delay(300);  // let the servos reach home before streaming starts
   gRunning = true;
   return true;
+}
+
+void end() {
+  detach();
+  gRunning = false;
+  gVelPan = gVelTilt = 0.0f;
 }
 
 bool running() { return gRunning; }

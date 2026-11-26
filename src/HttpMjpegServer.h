@@ -48,4 +48,5 @@ class HttpMjpegServer {
   net::Socket listener_;
   Client clients_[cfg::kMaxHttpClients];
   std::function<bool()> rtspRebind_;
+  uint32_t rebootAtMs_ = 0;  // delayed ESP.restart() requested via /settings
 };

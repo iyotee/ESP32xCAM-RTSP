@@ -91,7 +91,7 @@ void setup() {
   }
   gLastStatsMs = millis();
   log_i("ready: rtsp://%s:%u/%s  http://%s/mjpeg", WiFi.localIP().toString().c_str(),
-        unsigned(settings::rtspPort()), cfg::kRtspPath, WiFi.localIP().toString().c_str());
+        unsigned(settings::rtspPort()), settings::rtspPath().c_str(), WiFi.localIP().toString().c_str());
 }
 
 void loop() {

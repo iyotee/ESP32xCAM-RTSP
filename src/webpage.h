@@ -290,6 +290,18 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       <label class="fld">Port RTSP
         <input type="number" id="rtspport" min="1" max="65535">
       </label>
+      <label class="fld">Suffixe URL RTSP
+        <input type="text" id="rtsppath" maxlength="48" placeholder="live/ch00_0" autocomplete="off">
+      </label>
+      <label class="fld">FPS cible
+        <select id="fps">
+          <option>5</option><option>10</option><option>15</option>
+          <option>24</option><option>30</option>
+        </select>
+      </label>
+      <div class="fld" style="margin-bottom:0">STREAM URL<br>
+        <span id="stream-url" style="color:var(--tx);font-size:10px;word-break:break-all">--</span>
+      </div>
       <div class="btn-row"><button class="btn" id="btn-img">Appliquer</button></div>
     </div>
   </div>
@@ -311,11 +323,19 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   <div class="panel">
     <div class="panel-head">Contr&ocirc;les <span class="tag">PERIPH&Eacute;RICS</span></div>
     <div class="panel-body">
+      <label class="fld">GPIO PAN servo <input type="number" id="panpin" min="-1" max="48"></label>
+      <label class="fld">GPIO TILT servo <input type="number" id="tiltpin" min="-1" max="48"></label>
+      <div class="btn-row"><button class="btn" id="btn-ctrl">Appliquer GPIO</button></div>
       <div class="btn-row">
         <button class="btn ghost" id="btn-flash">Lampe : OFF</button>
+        <button class="btn ghost" id="btn-snap">Snapshot</button>
       </div>
       <div class="btn-row">
-        <button class="btn ghost" id="btn-reload">Recharger la page</button>
+        <button class="btn ghost" id="btn-reload">Recharger</button>
+        <button class="btn ghost" id="btn-reboot">Red&eacute;marrer</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn ghost" id="btn-factory">Reset usine</button>
       </div>
     </div>
   </div>
@@ -329,7 +349,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   var $ = function (id) { return document.getElementById(id); };
   var resSel = $('res'), quality = $('quality'), qVal = $('q-val'),
       authCb = $('auth'), userIn = $('user'), passIn = $('pass'),
-      portIn = $('rtspport'),
+      portIn = $('rtspport'), pathIn = $('rtsppath'), fpsSel = $('fps'),
+      panIn = $('panpin'), tiltIn = $('tiltpin'),
       statusEl = $('status');
 
   function api(path) {
@@ -414,13 +435,33 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     }).catch(function () { say('flash KO', true); });
   });
   $('btn-reload').addEventListener('click', function () { location.reload(); });
+  $('btn-snap').addEventListener('click', function () { window.open('/jpg', '_blank'); });
+  $('btn-reboot').addEventListener('click', function () {
+    if (!confirm('Redémarrer la caméra ?')) return;
+    say('redémarrage…');
+    api('/settings?reboot=1').catch(function () {});
+  });
+  $('btn-factory').addEventListener('click', function () {
+    if (!confirm('Effacer TOUS les réglages et revenir aux valeurs usine ?')) return;
+    api('/settings?factory=1').then(function () {
+      say('reset usine — rechargement…');
+      setTimeout(function () { location.reload(); }, 800);
+    }).catch(function () { say('reset refusé', true); });
+  });
+  $('btn-ctrl').addEventListener('click', function () {
+    api('/settings?panpin=' + panIn.value + '&tiltpin=' + tiltIn.value)
+      .then(function () { say('GPIO servo appliqués'); })
+      .catch(function () { say('GPIO refusé (pin caméra ?)', true); });
+  });
 
   /* ---------- Réglages image ---------- */
   quality.addEventListener('input', function () { qVal.textContent = quality.value; });
   $('btn-img').addEventListener('click', function () {
     api('/settings?framesize=' + resSel.value +
         '&quality=' + quality.value +
-        '&rtspport=' + portIn.value)
+        '&rtspport=' + portIn.value +
+        '&path=' + encodeURIComponent(pathIn.value) +
+        '&fps=' + fpsSel.value)
       .then(function () { say('image appliquée'); })
       .catch(function () { say('réglage refusé', true); });
   });
@@ -453,6 +494,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     if (typeof s.frameSize === 'number') resSel.value = String(s.frameSize);
     if (typeof s.quality === 'number') { quality.value = s.quality; qVal.textContent = s.quality; }
     if (typeof s.rtspPort === 'number') portIn.value = s.rtspPort;
+    if (typeof s.rtspPath === 'string') pathIn.value = s.rtspPath;
+    if (typeof s.targetFps === 'number') fpsSel.value = String(s.targetFps);
+    if (typeof s.panPin === 'number') panIn.value = s.panPin;
+    if (typeof s.tiltPin === 'number') tiltIn.value = s.tiltPin;
 
     if (typeof s.auth === 'boolean') authCb.checked = s.auth;
     if (typeof s.user === 'string') userIn.value = s.user;
@@ -484,6 +529,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       var rb = document.createElement('b'); rb.textContent = s.camera && s.camera.running ? 'LIVE' : 'DOWN';
       cam.appendChild(rb);
       $('b-rtsp').innerHTML = 'RTSP <b>:' + (s.image ? s.image.rtspPort : '--') + '</b>';
+      if (s.sys && s.sys.ip && s.image) {
+        $('stream-url').textContent = 'rtsp://' + s.sys.ip + ':' + s.image.rtspPort +
+          '/' + (s.image.rtspPath || 'live/ch00_0');
+      }
 
       var rssi = s.net && s.net.rssi;
       $('b-wifi').innerHTML = 'WIFI <b>' + (typeof rssi === 'number' ? rssi + ' dBm' : '--') + '</b>';

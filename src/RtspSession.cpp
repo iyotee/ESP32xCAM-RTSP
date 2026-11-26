@@ -231,7 +231,7 @@ void RtspSession::handle(const rtsp::Message &m, uint64_t nowUs, const RtspShare
 
 
 void RtspSession::handleDescribe(const rtsp::Message &m) {
-  if (rtsp::classifyUri(m.uri, cfg::kRtspPath, kTrack) != rtsp::UriTarget::kStream) {
+  if (rtsp::classifyUri(m.uri, settings::rtspPath().c_str(), kTrack) != rtsp::UriTarget::kStream) {
     respond(m, 404, "Not Found");
     return;
   }
@@ -260,12 +260,12 @@ void RtspSession::handleDescribe(const rtsp::Message &m) {
   }
   char headers[160];
   snprintf(headers, sizeof(headers), "Content-Type: application/sdp\r\nContent-Base: rtsp://%s:%u/%s/\r\n", ip,
-           unsigned(settings::rtspPort()), cfg::kRtspPath);
+           unsigned(settings::rtspPort()), settings::rtspPath().c_str());
   respond(m, 200, "OK", headers, sdp, size_t(sdpLen));
 }
 
 void RtspSession::handleSetup(const rtsp::Message &m, const RtspShared &shared) {
-  if (rtsp::classifyUri(m.uri, cfg::kRtspPath, kTrack) == rtsp::UriTarget::kNone) {
+  if (rtsp::classifyUri(m.uri, settings::rtspPath().c_str(), kTrack) == rtsp::UriTarget::kNone) {
     respond(m, 404, "Not Found");
     return;
   }
@@ -325,8 +325,8 @@ void RtspSession::handlePlay(const rtsp::Message &m, uint64_t nowUs) {
   char headers[240];
   snprintf(headers, sizeof(headers),
            "Session: %s;timeout=%u\r\nRange: npt=0.000-\r\nRTP-Info: url=rtsp://%s:%u/%s/%s;seq=%u;rtptime=%u\r\n",
-           sessionId_, unsigned(cfg::kRtspSessionTimeoutS), ip, unsigned(settings::rtspPort()), cfg::kRtspPath,
-           kTrack,
+           sessionId_, unsigned(cfg::kRtspSessionTimeoutS), ip, unsigned(settings::rtspPort()),
+           settings::rtspPath().c_str(), kTrack,
            unsigned(packetizer_.nextSequence()), unsigned(rtpTimeAt(nowUs)));
   respond(m, 200, "OK", headers);
   if (state_ != State::kPlaying) {

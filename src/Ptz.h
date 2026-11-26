@@ -10,6 +10,8 @@ namespace ptz {
 
 // Attaches the PWM channels and moves both servos to the home position.
 bool begin();
+// Detaches the PWM channels (used when the GPIOs are reconfigured at runtime).
+void end();
 bool running();
 
 // Absolute position, degrees 0-180 (clamped).

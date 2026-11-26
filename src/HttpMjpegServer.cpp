@@ -139,13 +139,17 @@ size_t settingsJson(char *out, size_t cap) {
                                FRAMESIZE_UXGA};
   int n = snprintf(out, cap,
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
-                   "\"user\":\"%s\",\"rtspPort\":%u,\"maxFrameSize\":%d,\"psram\":%s,"
+                   "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\",\"targetFps\":%u,"
+                   "\"panPin\":%d,\"tiltPin\":%d,"
+                   "\"maxFrameSize\":%d,\"psram\":%s,"
                    "\"frameSizes\":[",
                    int(camera::running() ? camera::frameSize() : settings::frameSize()),
                    frameSizeName(int(camera::running() ? camera::frameSize() : settings::frameSize())),
                    camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
                    settings::streamAuth() ? "true" : "false", settings::rtspUser().c_str(),
-                   unsigned(settings::rtspPort()), int(settings::maxFrameSize()),
+                   unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
+                   unsigned(settings::targetFps()), settings::panPin(), settings::tiltPin(),
+                   int(settings::maxFrameSize()),
                    memcaps::hasPsram() ? "true" : "false");
   for (size_t i = 0; i < sizeof(kSizes) / sizeof(kSizes[0]) && size_t(n) < cap; ++i) {
     n += snprintf(out + n, cap - size_t(n), "%s{\"v\":%d,\"n\":\"%s\"}", i == 0 ? "" : ",", kSizes[i],
@@ -243,10 +247,11 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            "\"mem\":{\"heap\":%u,\"psram\":%u},"
                            "\"net\":{\"rssi\":%d,\"channel\":%d,\"txPower\":%d,\"rtspSessions\":%u},"
                            "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
-                           "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d},"
+                           "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d,"
+                           "\"panPin\":%d,\"tiltPin\":%d},"
                            "\"flash\":{\"running\":%s,\"on\":%s},"
                            "\"image\":{\"frameSize\":%d,\"quality\":%d,\"auth\":%s,"
-                           "\"rtspPort\":%u,\"w\":%d,\"h\":%d}}\n",
+                           "\"rtspPort\":%u,\"rtspPath\":\"%s\",\"fps\":%u,\"w\":%d,\"h\":%d}}\n",
                            camera::running() ? "true" : "false", unsigned(camera::sensorPid()),
                            camera::lastInitError(), static_cast<unsigned long>(t.captured),
                            unsigned(t.lastSize), static_cast<unsigned long>(t.captureFailed),
@@ -260,13 +265,14 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            int(WiFi.getTxPower()), unsigned(rtspSessions),
                            static_cast<unsigned long>(millis() / 1000), WiFi.localIP().toString().c_str(),
                            WiFi.macAddress().c_str(), int(esp_reset_reason()), ptz::running() ? "true" : "false",
-                           ptz::pan(), ptz::tilt(),
+                           ptz::pan(), ptz::tilt(), settings::panPin(), settings::tiltPin(),
                            flashlight::running() ? "true" : "false",
                            flashlight::on() ? "true" : "false",
                            int(camera::running() ? camera::frameSize() : settings::frameSize()),
                            camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
                            settings::streamAuth() ? "true" : "false",
-                           unsigned(settings::rtspPort()), iw, ih);
+                           unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
+                           unsigned(settings::targetFps()), iw, ih);
     n = snprintf(response, sizeof(response),
                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
                  "Content-Length: %d\r\n\r\n%s",
@@ -365,6 +371,44 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         ok = false;
       }
     }
+    if (ok && (p = queryParam(c.rx, "path", val, sizeof(val))) != nullptr) {
+      ok = settings::setRtspPath(String(p));
+    }
+    if (ok && (p = queryParam(c.rx, "fps", val, sizeof(val))) != nullptr) {
+      ok = settings::setTargetFps(atoi(p));
+    }
+    if (ok) {
+      char pv[16], tv[16];
+      const char *pp = queryParam(c.rx, "panpin", pv, sizeof(pv));
+      const char *tp = queryParam(c.rx, "tiltpin", tv, sizeof(tv));
+      if (pp != nullptr || tp != nullptr) {
+        const int pan = pp != nullptr ? atoi(pp) : settings::panPin();
+        const int tilt = tp != nullptr ? atoi(tp) : settings::tiltPin();
+        if (!settings::setServoPins(pan, tilt)) {
+          ok = false;
+        } else {
+          ptz::end();
+          ptz::begin();  // re-attach LEDC on the new GPIOs and re-home
+        }
+      }
+    }
+    if (ok && queryParam(c.rx, "factory", val, sizeof(val)) != nullptr) {
+      settings::factoryReset();
+      ptz::end();
+      ptz::begin();
+    }
+    if (ok && queryParam(c.rx, "reboot", val, sizeof(val)) != nullptr) {
+      const char ack[] = "{\"rebooting\":true}";
+      n = snprintf(response, sizeof(response),
+                   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                   "Connection: close\r\nContent-Length: %u\r\n\r\n%s",
+                   unsigned(sizeof(ack) - 1), ack);
+      c.out.append(response, size_t(n));
+      c.mode = Mode::kClosing;
+      // Reboot shortly after: gives the ACK a chance to flush first.
+      rebootAtMs_ = millis() + 300;
+      return;
+    }
     if (ok) {
       // user and pass are applied together when either is present
       char u[40], pw[64];
@@ -375,7 +419,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                                  ps != nullptr ? String(ps) : settings::rtspPass());
       }
     }
-    char body[768];
+    char body[1024];
     const size_t bl = settingsJson(body, sizeof(body));
     if (!ok || bl == 0 || bl >= sizeof(body)) {
       n = snprintf(response, sizeof(response),
@@ -556,6 +600,9 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
 }
 
 void HttpMjpegServer::poll(uint32_t nowMs, FrameHub &hub, size_t rtspSessions) {
+  if (rebootAtMs_ != 0 && (int32_t)(millis() - rebootAtMs_) >= 0) {
+    ESP.restart();
+  }
   if (!listener_) return;
   acceptClients(nowMs);
   for (Client &c : clients_) {
