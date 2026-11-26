@@ -96,6 +96,12 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     background: rgba(8, 145, 178, 0.05);
   }
   .panel-head .tag { font-size: 8px; color: var(--cy-dim); opacity: .8; }
+  .panel-head select {
+    font: inherit; font-size: 9px; letter-spacing: .1em;
+    color: var(--cy); background: #000;
+    border: 1px solid var(--line); border-radius: 3px;
+    padding: 2px 4px; margin-left: 8px; cursor: pointer;
+  }
   .panel-body { padding: 12px; display: flex; flex-direction: column; gap: 12px; }
 
   /* ---------- video ---------- */
@@ -279,7 +285,12 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
 
 <main class="layout">
   <section class="panel">
-    <div class="panel-head">Video Feed <span class="tag" id="stream-tag">MJPEG /STATUS</span></div>
+    <div class="panel-head">Video Feed <span class="tag" id="stream-tag">MJPEG /STATUS</span>
+      <select id="rot" title="Rotation affichage (CSS, sans coût firmware)">
+        <option value="0">0°</option><option value="90">90°</option>
+        <option value="180">180°</option><option value="270">270°</option>
+      </select>
+    </div>
     <div class="video-wrap"><img id="video" src="/mjpeg" alt="camera stream"></div>
   </section>
 
@@ -539,6 +550,29 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       if (typeof s.tilt === 'number') { curTilt = s.tilt; $('tilt-deg').textContent = s.tilt; }
     }).catch(function () {});
   });
+
+  /* ---------- Rotation d'affichage (CSS uniquement, flux inchangé) ---------- */
+  var rotSel = $('rot'), videoEl = $('video');
+  function applyRot() {
+    var r = parseInt(rotSel.value, 10) || 0;
+    var wrap = videoEl.parentElement;
+    videoEl.style.width = ''; videoEl.style.height = '';
+    videoEl.style.left = ''; videoEl.style.top = '';
+    videoEl.style.right = ''; videoEl.style.bottom = '';
+    if (r === 90 || r === 270) {
+      // Swap the element box so the rotated frame is not clipped.
+      var cw = wrap.clientWidth, ch = wrap.clientHeight;
+      videoEl.style.width = ch + 'px';
+      videoEl.style.height = cw + 'px';
+      videoEl.style.left = ((cw - ch) / 2) + 'px';
+      videoEl.style.top = ((ch - cw) / 2) + 'px';
+      videoEl.style.right = 'auto';
+      videoEl.style.bottom = 'auto';
+    }
+    videoEl.style.transform = 'rotate(' + r + 'deg)';
+  }
+  rotSel.addEventListener('change', applyRot);
+  window.addEventListener('resize', applyRot);
 
   /* ---------- Flashlight ---------- */
   var flashOn = false;

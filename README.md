@@ -236,6 +236,22 @@ ffplay -rtsp_transport tcp rtsp://192.168.1.173:8554/live/ch00_0
 
 or open `http://192.168.1.173/` in a browser.
 
+### Web UI
+
+The built-in page combines the live MJPEG preview, telemetry, PTZ pad, sensor
+controls (flip/mirror, exposure, white balance, effects) and administration —
+all without any external dependency:
+
+<p align="center">
+  <img src="docs/ui-main.png" alt="ESP32xCAM-RTSP web UI" width="900">
+</p>
+
+A dedicated console page streams the on-device log buffer over HTTP:
+
+<p align="center">
+  <img src="docs/ui-logview.png" alt="ESP32xCAM-RTSP log console" width="900">
+</p>
+
 All later updates can be done [over the air](#-ota-firmware-updates).
 
 ---
