@@ -210,6 +210,8 @@ bool setImageCtl(const ImageCtl &v) {
   return true;
 }
 
+void resetImageCtl() { setImageCtl(ImageCtl{}); }
+
 void factoryReset() {
   prefs.clear();
   gFrameSize = cfg::kFrameSize;

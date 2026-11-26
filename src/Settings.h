@@ -45,6 +45,7 @@ struct ImageCtl {
 
 const ImageCtl &imageCtl();
 bool setImageCtl(const ImageCtl &v);  // clamps + persists, applied by camera::applyImage
+void resetImageCtl();                 // back to ImageCtl{} defaults + persist
 
 // Update a value and persist it. Returns false when the value is rejected.
 bool setFrameSize(int frameSize);

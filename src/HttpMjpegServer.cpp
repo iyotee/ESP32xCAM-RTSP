@@ -698,6 +698,10 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
         if (!camera::applyImage()) ok = false;
       }
     }
+    if (ok && queryParam(c.rx, "imgreset", val, sizeof(val)) != nullptr) {
+      settings::resetImageCtl();
+      camera::applyImage();
+    }
     if (ok && queryParam(c.rx, "factory", val, sizeof(val)) != nullptr) {
       settings::factoryReset();
       ptz::end();

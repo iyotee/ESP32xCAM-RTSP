@@ -441,7 +441,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       <label class="fld"><input type="checkbox" id="awbg"> Gain AWB manuel</label>
       <label class="fld"><input type="checkbox" id="aec" checked> Exposition auto (AEC)</label>
       <label class="fld"><input type="checkbox" id="agc" checked> Gain auto (AGC)</label>
-      <div class="btn-row"><button class="btn" id="btn-sensor">Appliquer capteur</button></div>
+      <div class="btn-row">
+        <button class="btn" id="btn-sensor">Appliquer</button>
+        <button class="btn ghost" id="btn-sensor-reset">D&eacute;fauts</button>
+      </div>
     </div>
   </div>
 </div>
@@ -661,11 +664,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   });
 
   /* ---------- Réglages image ---------- */
-  [['bri','o-bri'],['con','o-con'],['sat','o-sat'],['shr','o-shr'],
-   ['expo','o-expo'],['gain','o-gain'],['ael','o-ael']].forEach(function (p) {
-    var inp = $(p[0]);
-    inp.addEventListener('input', function () { $(p[1]).textContent = inp.value; });
-  });
   quality.addEventListener('input', function () { qVal.textContent = quality.value; });
   $('btn-img').addEventListener('click', function () {
     api('/settings?framesize=' + resSel.value +
@@ -676,8 +674,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       .then(function () { say('image appliquée'); })
       .catch(function () { say('réglage refusé', true); });
   });
-  $('btn-sensor').addEventListener('click', function () {
-    api('/settings?fx=' + effectSel.value +
+  function sensorQuery() {
+    return '/settings?fx=' + effectSel.value +
         '&bri=' + briIn.value + '&con=' + conIn.value +
         '&sat=' + satIn.value + '&shr=' + shrIn.value +
         '&expo=' + expoIn.value + '&gain=' + gainIn.value +
@@ -685,9 +683,44 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         '&awb=' + (awbCb.checked ? 1 : 0) +
         '&awbg=' + (awbGainCb.checked ? 1 : 0) +
         '&aec=' + (aecCb.checked ? 1 : 0) +
-        '&agc=' + (agcCb.checked ? 1 : 0))
-      .then(function () { say('capteur appliqué'); })
-      .catch(function () { say('capteur refusé', true); });
+        '&agc=' + (agcCb.checked ? 1 : 0);
+  }
+  function sendSensor(silent) {
+    api(sensorQuery()).then(function () {
+      if (!silent) say('capteur appliqué');
+    }).catch(function () { if (!silent) say('capteur refusé', true); });
+  }
+  $('btn-sensor').addEventListener('click', function () { sendSensor(false); });
+  // Auto-apply: every slider/toggle change is sent after a short debounce so
+  // dragging a slider does not flood the device with requests.
+  var sensorTimer = null;
+  function queueSensor() {
+    if (sensorTimer) clearTimeout(sensorTimer);
+    sensorTimer = setTimeout(function () { sendSensor(true); }, 350);
+  }
+  ['effect','bri','con','sat','shr','expo','gain','ael','awb','awbg','aec','agc']
+    .forEach(function (id) {
+      var el = $(id);
+      el.addEventListener('input', function () {
+        var o = $('o-' + id);
+        if (o) o.textContent = el.value;
+        queueSensor();
+      });
+      el.addEventListener('change', queueSensor);
+    });
+  $('btn-sensor-reset').addEventListener('click', function () {
+    api('/settings?imgreset=1').then(function () {
+      // Mirror the defaults in the UI without reloading the page.
+      effectSel.value = '0';
+      [['bri',0],['con',0],['sat',0],['shr',0],['expo',0],['gain',0],['ael',0]]
+        .forEach(function (p) {
+          $(p[0]).value = p[1];
+          $('o-' + p[0]).textContent = p[1];
+        });
+      awbCb.checked = true; awbGainCb.checked = true;
+      aecCb.checked = true; agcCb.checked = true;
+      say('capteur réinitialisé');
+    }).catch(function () { say('reset refusé', true); });
   });
 
   /* ---------- Sécurité ---------- */
