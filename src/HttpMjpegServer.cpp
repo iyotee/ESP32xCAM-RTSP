@@ -8,6 +8,7 @@
 #include <esp32-hal-log.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
+#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -177,17 +178,33 @@ size_t settingsJson(char *out, size_t cap) {
 bool HttpMjpegServer::begin() {
   listener_ = net::listenTcp(cfg::kHttpPort, int(cfg::kMaxHttpClients));
   if (!listener_) return false;
+  clients_ = static_cast<Client *>(memcaps::malloc(sizeof(Client) * cfg::kMaxHttpClients));
+  if (clients_ == nullptr) {
+    listener_.reset();
+    log_e("cannot allocate %u HTTP client slots", unsigned(cfg::kMaxHttpClients));
+    return false;
+  }
+  for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) new (&clients_[i]) Client();
   log_i("HTTP server on port %u (/mjpeg, /jpg)", unsigned(cfg::kHttpPort));
   return true;
 }
 
 void HttpMjpegServer::end() {
-  for (Client &c : clients_) close(c);
+  if (clients_ != nullptr) {
+    for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+      close(clients_[i]);
+      clients_[i].~Client();
+    }
+    memcaps::free(clients_);
+    clients_ = nullptr;
+  }
   listener_.reset();
 }
 
 bool HttpMjpegServer::wantsFrames() const {
-  for (const Client &c : clients_) {
+  if (clients_ == nullptr) return false;
+  for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+    const Client &c = clients_[i];
     if (c.sock.valid() && (c.mode == Mode::kStream || c.mode == Mode::kSnapshot)) return true;
   }
   return false;
@@ -214,9 +231,9 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
     net::Socket s = net::acceptClient(listener_, nullptr);
     if (!s) return;
     Client *slot = nullptr;
-    for (Client &c : clients_) {
-      if (!c.sock.valid()) {
-        slot = &c;
+    for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+      if (!clients_[i].sock.valid()) {
+        slot = &clients_[i];
         break;
       }
     }
@@ -363,6 +380,11 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     c.onvifGot = uint16_t(already);
     c.rxLen = 0;
     c.mode = Mode::kOnvifRx;
+    return;
+  } else if (isGet(c.rx, "/favicon.ico")) {
+    static const char e[] = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+    c.out.append(e, sizeof(e) - 1);
+    c.mode = Mode::kClosing;
     return;
   } else if (isGet(c.rx, "/logview")) {
     // Standalone log console: auto-refreshes /logs every 2 s.
@@ -919,9 +941,10 @@ void HttpMjpegServer::poll(uint32_t nowMs, FrameHub &hub, size_t rtspSessions) {
   if (rebootAtMs_ != 0 && (int32_t)(millis() - rebootAtMs_) >= 0) {
     ESP.restart();
   }
-  if (!listener_) return;
+  if (!listener_ || clients_ == nullptr) return;
   acceptClients(nowMs);
-  for (Client &c : clients_) {
+  for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+    Client &c = clients_[i];
     if (c.sock.valid()) pollClient(c, nowMs, hub, rtspSessions);
   }
 }

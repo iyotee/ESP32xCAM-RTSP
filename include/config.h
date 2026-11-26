@@ -52,7 +52,7 @@ constexpr const char *kAuthRealm = "esp32xcam";
 
 // ---- HTTP MJPEG -------------------------------------------------------------
 constexpr uint16_t kHttpPort = 80;
-constexpr size_t kMaxHttpClients = 2;
+constexpr size_t kMaxHttpClients = 4;
 
 // ---- PTZ (two hobby servos; pins come from the selected board profile) ------
 constexpr int kPanServoPin = board::kPanServo;

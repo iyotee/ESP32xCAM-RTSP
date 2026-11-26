@@ -47,7 +47,9 @@ class HttpMjpegServer {
   void close(Client &c, const char *why = nullptr);
 
   net::Socket listener_;
-  Client clients_[cfg::kMaxHttpClients];
+  // Heap-allocated (PSRAM when present): four ~5 KB client slots would
+  // otherwise overflow the classic ESP32's .bss segment.
+  Client *clients_ = nullptr;
   std::function<bool()> rtspRebind_;
   uint32_t rebootAtMs_ = 0;  // delayed ESP.restart() requested via /settings
 };

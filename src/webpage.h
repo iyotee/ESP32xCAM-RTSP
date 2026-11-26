@@ -242,6 +242,21 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     padding: 4px 10px; cursor: pointer;
   }
   .modal-x:hover { color: var(--tx); border-color: var(--line-hi); }
+  .modal-cam {
+    width: 100%; aspect-ratio: 4 / 3; background: #000;
+    border-bottom: 1px solid var(--line);
+    position: relative; overflow: hidden;
+  }
+  .modal-cam img {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    object-fit: contain; display: block;
+  }
+  .modal-cam .cam-tag {
+    position: absolute; top: 6px; left: 8px; z-index: 2;
+    font-size: 8px; letter-spacing: .2em; color: var(--cy);
+    background: rgba(0,0,0,.6); padding: 2px 6px; border-radius: 3px;
+    border: 1px solid var(--line);
+  }
 
   @media (max-width: 900px) {
     .layout { grid-template-columns: 1fr; }
@@ -334,12 +349,14 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     <div class="panel-head">S&eacute;curit&eacute; <span class="tag">RTSP DIGEST / HTTP BASIC</span></div>
     <div class="panel-body">
       <label class="fld"><input type="checkbox" id="auth"> Exiger login / mot de passe</label>
-      <label class="fld">Utilisateur
-        <input type="text" id="user" maxlength="24" autocomplete="off">
-      </label>
-      <label class="fld">Mot de passe
-        <input type="password" id="pass" maxlength="48" autocomplete="new-password">
-      </label>
+      <form style="display:contents" onsubmit="return false">
+        <label class="fld">Utilisateur
+          <input type="text" id="user" maxlength="24" autocomplete="off">
+        </label>
+        <label class="fld">Mot de passe
+          <input type="password" id="pass" maxlength="48" autocomplete="new-password">
+        </label>
+      </form>
       <div class="btn-row"><button class="btn" id="btn-sec">Appliquer</button></div>
     </div>
   </div>
@@ -390,6 +407,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
 
 <div class="modal" id="sensor-modal">
   <div class="modal-card">
+    <div class="modal-cam">
+      <span class="cam-tag">LIVE PREVIEW</span>
+      <img id="sensor-cam" alt="">
+    </div>
     <div class="panel-head">Capteur <span class="tag">LIVE / NVS</span>
       <button class="modal-x" id="sensor-close" aria-label="fermer">&#10005;</button>
     </div>
@@ -620,10 +641,16 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     }).catch(function () {});
   });
 
-  /* ---------- Modale capteur (ne touche pas la page -> flux préservé) ---------- */
-  var sensorModal = $('sensor-modal');
-  function openSensor() { sensorModal.classList.add('open'); }
-  function closeSensor() { sensorModal.classList.remove('open'); }
+  /* ---------- Modale capteur : mini-flux MJPEG pour prévisualiser ---------- */
+  var sensorModal = $('sensor-modal'), sensorCam = $('sensor-cam');
+  function openSensor() {
+    sensorCam.src = '/mjpeg';   // second stream, stopped on close
+    sensorModal.classList.add('open');
+  }
+  function closeSensor() {
+    sensorModal.classList.remove('open');
+    sensorCam.removeAttribute('src');  // aborts the MJPEG connection
+  }
   $('btn-sensor-open').addEventListener('click', openSensor);
   $('sensor-close').addEventListener('click', closeSensor);
   sensorModal.addEventListener('click', function (e) {
