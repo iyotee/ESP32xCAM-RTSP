@@ -2,6 +2,7 @@
 
 #include "HttpMjpegServer.h"
 
+#include <esp_system.h>
 #include <esp32-hal-log.h>
 #include <esp_heap_caps.h>
 #include <ctype.h>
@@ -175,7 +176,10 @@ bool HttpMjpegServer::wantsFrames() const {
   return false;
 }
 
-void HttpMjpegServer::close(Client &c) {
+void HttpMjpegServer::close(Client &c, const char *why) {
+  if (why != nullptr && (c.mode == Mode::kStream || c.mode == Mode::kSnapshot)) {
+    log_w("video client dropped: %s", why);
+  }
   c.out.clear();  // first: it may point into the frame slot
   c.frame.reset();
   c.sock.reset();
@@ -238,7 +242,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            "\"maxGrabMs\":%lu,\"lastJpegError\":\"%s\"},"
                            "\"mem\":{\"heap\":%u,\"psram\":%u},"
                            "\"net\":{\"rssi\":%d,\"channel\":%d,\"txPower\":%d,\"rtspSessions\":%u},"
-                           "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\"},"
+                           "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
                            "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d},"
                            "\"flash\":{\"running\":%s,\"on\":%s},"
                            "\"image\":{\"frameSize\":%d,\"quality\":%d,\"auth\":%s,"
@@ -255,7 +259,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), WiFi.RSSI(), int(WiFi.channel()),
                            int(WiFi.getTxPower()), unsigned(rtspSessions),
                            static_cast<unsigned long>(millis() / 1000), WiFi.localIP().toString().c_str(),
-                           WiFi.macAddress().c_str(), ptz::running() ? "true" : "false",
+                           WiFi.macAddress().c_str(), int(esp_reset_reason()), ptz::running() ? "true" : "false",
                            ptz::pan(), ptz::tilt(),
                            flashlight::running() ? "true" : "false",
                            flashlight::on() ? "true" : "false",
@@ -463,13 +467,13 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
     size_t room = collecting ? sizeof(c.rx) - 1 - c.rxLen
                              : onvifRx ? 3072 - c.onvifGot : sizeof(scratch);
     if (room == 0) {
-      close(c);
+      close(c, "rx buffer full");
       return;
     }
     const net::IoResult r = net::recvSome(c.sock, dst, room);
     if (r.status == net::IoStatus::kWouldBlock) break;
     if (r.status != net::IoStatus::kOk) {
-      close(c);
+      close(c, r.status == net::IoStatus::kClosed ? "peer closed" : "recv error");
       return;
     }
     if (collecting) c.rxLen += r.bytes;
@@ -533,9 +537,15 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
     }
   }
 
-  switch (c.out.flush(c.sock, nowMs, cfg::kSendStallTimeoutMs)) {
+  // Video clients get a much longer stall budget than plain requests: a few
+  // seconds of TCP backpressure (crowded 2.4 GHz, weak antenna) must degrade
+  // the stream, not kill it — a dropped MJPEG client freezes the picture
+  // forever because browsers never retry a dead <img> stream.
+  const bool isVideo = c.mode == Mode::kStream || c.mode == Mode::kSnapshot;
+  const uint32_t stallMs = isVideo ? 10000 : cfg::kSendStallTimeoutMs;
+  switch (c.out.flush(c.sock, nowMs, stallMs)) {
     case net::FlushResult::kFailed:
-      close(c);
+      close(c, "tcp send stall/error");
       return;
     case net::FlushResult::kDone:
       if (c.mode == Mode::kClosing) close(c);

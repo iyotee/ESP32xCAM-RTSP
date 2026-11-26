@@ -39,7 +39,10 @@ void applySensorSettings(sensor_t *s) {
   callCtl(s->set_exposure_ctrl, s, 1);
   callCtl(s->set_aec2, s, 0);
   callCtl(s->set_gain_ctrl, s, 1);
-  callCtl(s->set_gainceiling, s, GAINCEILING_2X);
+  // A low gain ceiling forces the AE into very long exposures in moderate
+  // light: frames take seconds to arrive and the stream freezes. 8x keeps
+  // exposures short; noise stays acceptable for surveillance use.
+  callCtl(s->set_gainceiling, s, GAINCEILING_8X);
   callCtl(s->set_bpc, s, 0);
   callCtl(s->set_wpc, s, 1);
   callCtl(s->set_raw_gma, s, 1);

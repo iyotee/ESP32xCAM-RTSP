@@ -65,7 +65,11 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
     stream(nowMs, nowUs, hub, shared);
     if (!active()) return;
   }
-  switch (out_.flush(sock_, nowMs, cfg::kSendStallTimeoutMs)) {
+  // Interleaved (TCP) sessions carry the video in this outbox: tolerate long
+  // backpressure like the MJPEG server does, or a crowded WiFi link kills the
+  // stream outright. Control-only traffic still uses the tight timeout.
+  const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
+  switch (out_.flush(sock_, nowMs, stallMs)) {
     case net::FlushResult::kFailed:
       close("send failed or stalled");
       return;
