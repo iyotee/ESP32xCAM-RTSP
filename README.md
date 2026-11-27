@@ -402,6 +402,34 @@ paths:
 </details>
 
 <details>
+<summary><b>oxrtc</b> — Rust media gateway (RTSP in, WebRTC/RTSP out)</summary>
+
+[oxrtc](https://github.com/iyotee/oxrtc) is a real-time media gateway written in
+Rust with a go2rtc-compatible API. Add the camera as an RTSP source and it
+holds **one** camera session while serving WebRTC (WHEP) or RTSP to every
+viewer — well within the 4-session budget:
+
+```yaml
+streams:
+  esp32xcam:
+    - rtsp://<ip>:8554/live/ch00_0
+```
+
+Viewers then connect over WebRTC (`http://<oxrtc>:1984/stream.html?src=esp32xcam`)
+or pull a local RTSP relay from oxrtc itself.
+</details>
+
+<details>
+<summary><b>openIVR</b> — self-hosted NVR with AI detection</summary>
+
+[openIVR](https://github.com/iyotee/openIVR) is an open-source Intelligent Video
+Recorder (FastAPI + Vue 3) built on oxrtc. Add the camera by its RTSP URL —
+`rtsp://<ip>:8554/live/ch00_0` — and openIVR relays it over WebRTC to the
+browser, records rolling segments on detection or on demand, and runs
+YOLO26/NanoDet analytics on top.
+</details>
+
+<details>
 <summary><b>Browser, Node-RED, OpenCV, others</b></summary>
 
 - **Browser**: `<img src="http://<ip>/mjpeg">`, or open `http://<ip>/`.
