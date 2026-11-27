@@ -144,7 +144,7 @@ size_t settingsJson(char *out, size_t cap) {
   const settings::ImageCtl &im = settings::imageCtl();
   int n = snprintf(out, cap,
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
-                   "\"authRtsp\":%s,\"authHttp\":%s,"
+                   "\"authHttp\":%s,\"authRtsp\":false,"
                    "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\","
                    "\"panPin\":%d,\"tiltPin\":%d,"
                    "\"ctl\":{\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
@@ -155,8 +155,7 @@ size_t settingsJson(char *out, size_t cap) {
                    int(camera::running() ? camera::frameSize() : settings::frameSize()),
                    frameSizeName(int(camera::running() ? camera::frameSize() : settings::frameSize())),
                    camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
-                   settings::rtspAuth() ? "true" : "false",
-                   settings::rtspAuth() ? "true" : "false",
+                   settings::httpAuth() ? "true" : "false",
                    settings::httpAuth() ? "true" : "false",
                    settings::rtspUser().c_str(),
                    unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
@@ -312,7 +311,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            flashlight::on() ? "true" : "false",
                            int(camera::running() ? camera::frameSize() : settings::frameSize()),
                            camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
-                           settings::rtspAuth() ? "true" : "false",
+                           settings::httpAuth() ? "true" : "false",
                            unsigned(settings::rtspPort()), settings::rtspPath().c_str(), iw, ih);
     n = snprintf(response, sizeof(response),
                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
@@ -634,12 +633,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     if ((p = queryParam(c.rx, "framesize", val, sizeof(val))) != nullptr) ok = applyFrameSize(atoi(p));
     if (ok && (p = queryParam(c.rx, "quality", val, sizeof(val))) != nullptr) ok = applyQuality(atoi(p));
     if (ok && (p = queryParam(c.rx, "auth", val, sizeof(val))) != nullptr) {
-      // Legacy single flag: toggles both protocols at once.
-      settings::setAuthRtsp(atoi(p) != 0);
       settings::setAuthHttp(atoi(p) != 0);
-    }
-    if (ok && (p = queryParam(c.rx, "authrtsp", val, sizeof(val))) != nullptr) {
-      settings::setAuthRtsp(atoi(p) != 0);
     }
     if (ok && (p = queryParam(c.rx, "authhttp", val, sizeof(val))) != nullptr) {
       settings::setAuthHttp(atoi(p) != 0);

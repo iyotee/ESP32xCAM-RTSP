@@ -16,8 +16,8 @@ framesize_t frameSize();
 int jpegQuality();
 uint16_t rtspPort();
 const String &rtspPath();      // e.g. "live/ch00_0" (no leading slash)
-bool rtspAuth();               // RTSP Digest protection (independent of HTTP)
 bool httpAuth();               // HTTP Basic protection for the web page / MJPEG
+                               // (RTSP itself is served without authentication)
 
 const String &rtspUser();
 const String &rtspPass();
@@ -54,7 +54,6 @@ bool setJpegQuality(int quality);
 bool setRtspPort(int port);          // 1..65535, persisted; applied by RtspServer::rebind
 bool setRtspPath(const String &path);  // sanitized "a/b/c" token, persisted
 bool setServoPins(int panGpio, int tiltGpio);  // -1..48, must not hit camera pins
-void setAuthRtsp(bool enabled);
 void setAuthHttp(bool enabled);
 void setCredentials(const String &user, const String &pass);
 // Wipes the NVS namespace and restores every compile-time default in RAM.

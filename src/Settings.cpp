@@ -19,7 +19,6 @@ uint16_t gRtspPort = cfg::kRtspPort;
 String gRtspPath = cfg::kRtspPath;
 int gPanPin = cfg::kPanServoPin;
 int gTiltPin = cfg::kTiltServoPin;
-bool gAuthRtsp = false;
 bool gAuthHttp = false;
 String gUser = "admin";
 String gPass;
@@ -41,7 +40,7 @@ void save() {
   prefs.putString("path", gRtspPath);
   prefs.putChar("ppan", int8_t(gPanPin));
   prefs.putChar("ptilt", int8_t(gTiltPin));
-  prefs.putBool("auth", gAuthRtsp);
+  prefs.putBool("auth", gAuthHttp);
   prefs.putBool("authhttp", gAuthHttp);
   prefs.putString("user", gUser);
   prefs.putString("pass", gPass);
@@ -93,10 +92,8 @@ bool begin() {
   const int tilt = prefs.getChar("ptilt", int8_t(cfg::kTiltServoPin));
   if (pan >= -1 && pan <= 48 && !pinOwnedByBoard(pan)) gPanPin = pan;
   if (tilt >= -1 && tilt <= 48 && !pinOwnedByBoard(tilt)) gTiltPin = tilt;
-  gAuthRtsp = prefs.getBool("auth", false);
-  // Older firmware had a single "auth" flag protecting both protocols; keep
-  // protecting HTTP too unless the user explicitly split them afterwards.
-  gAuthHttp = prefs.getBool("authhttp", gAuthRtsp);
+  // "auth" is the legacy key (it used to protect RTSP too); "authhttp" wins.
+  gAuthHttp = prefs.getBool("authhttp", prefs.getBool("auth", false));
   gUser = loadString("user", "admin");
   gPass = loadString("pass", "");
   const int flip = prefs.getUChar("flip", 0);
@@ -116,9 +113,9 @@ bool begin() {
   gImage.gain = prefs.getUChar("gain", 0);
   if (gUser.length() > kMaxUserLen) gUser = gUser.substring(0, kMaxUserLen);
   if (gPass.length() > kMaxPassLen) gPass = gPass.substring(0, kMaxPassLen);
-  log_i("settings: framesize %d, quality %d, port %u, path %s, auth rtsp/http %d/%d, user %s",
+  log_i("settings: framesize %d, quality %d, port %u, path %s, auth %d, user %s",
         int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
-        int(gAuthRtsp), int(gAuthHttp), gUser.c_str());
+        int(gAuthHttp), gUser.c_str());
   return true;
 }
 
@@ -126,7 +123,6 @@ framesize_t frameSize() { return gFrameSize; }
 int jpegQuality() { return gJpegQuality; }
 uint16_t rtspPort() { return gRtspPort; }
 const String &rtspPath() { return gRtspPath; }
-bool rtspAuth() { return gAuthRtsp; }
 bool httpAuth() { return gAuthHttp; }
 const String &rtspUser() { return gUser; }
 const String &rtspPass() { return gPass; }
@@ -226,18 +222,15 @@ void factoryReset() {
   gRtspPath = cfg::kRtspPath;
   gPanPin = cfg::kPanServoPin;
   gTiltPin = cfg::kTiltServoPin;
-  gAuthRtsp = false;
   gAuthHttp = false;
   gUser = "admin";
   gPass = "";
   gImage = ImageCtl{};
 }
 
-void setAuthRtsp(bool enabled) { gAuthRtsp = enabled; save(); }
 void setAuthHttp(bool enabled) { gAuthHttp = enabled; save(); }
 
 void resetAuth() {
-  gAuthRtsp = false;
   gAuthHttp = false;
   gUser = "admin";
   gPass = "";
@@ -257,15 +250,16 @@ size_t exportJson(char *out, size_t cap) {
   const ImageCtl &im = gImage;
   return size_t(snprintf(out, cap,
                           "{\"frameSize\":%d,\"quality\":%d,\"rtspPort\":%u,\"rtspPath\":\"%s\","
-                          "\"auth\":%s,\"authRtsp\":%s,\"authHttp\":%s,\"user\":\"%s\",\"pass\":\"%s\","
+                          "\"auth\":%s,\"authHttp\":%s,\"authRtsp\":false,\"user\":\"%s\",\"pass\":\"%s\","
                           "\"panPin\":%d,\"tiltPin\":%d,"
                           "\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
                           "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,"
                           "\"awb\":%s,\"awbGain\":%s,\"aec\":%s,\"agc\":%s,"
                           "\"aeLevel\":%d,\"exposure\":%u,\"gain\":%u}\n",
                           int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
-                          gAuthRtsp ? "true" : "false", gAuthRtsp ? "true" : "false",
-                          gAuthHttp ? "true" : "false", gUser.c_str(), gPass.c_str(),
+                          gAuthHttp ? "true" : "false",
+                          gAuthHttp ? "true" : "false",
+                          gUser.c_str(), gPass.c_str(),
                           gPanPin, gTiltPin, im.flipV ? "true" : "false",
                           im.flipH ? "true" : "false", int(im.brightness), int(im.contrast),
                           int(im.saturation), int(im.sharpness), int(im.effect),
@@ -355,16 +349,11 @@ bool importJson(const char *js, size_t len) {
     setServoPins(int(jsonInt(js, len, "panPin", gPanPin)),
                  int(jsonInt(js, len, "tiltPin", gTiltPin)));
   }
-  // "auth" is the legacy single flag: it maps to RTSP, and to HTTP only when
-  // no explicit authHttp/authRtsp key is present (old backups).
-  if (jsonHas(js, len, "authRtsp")) {
-    setAuthRtsp(jsonBool(js, len, "authRtsp", gAuthRtsp));
-  } else if (jsonHas(js, len, "auth")) {
-    setAuthRtsp(jsonBool(js, len, "auth", gAuthRtsp));
-  }
+  // RTSP has no authentication anymore; "auth"/"authHttp" both map to the
+  // HTTP Basic flag. "authRtsp" in old backups is ignored.
   if (jsonHas(js, len, "authHttp")) {
     setAuthHttp(jsonBool(js, len, "authHttp", gAuthHttp));
-  } else if (!jsonHas(js, len, "authRtsp") && jsonHas(js, len, "auth")) {
+  } else if (jsonHas(js, len, "auth")) {
     setAuthHttp(jsonBool(js, len, "auth", gAuthHttp));
   }
   if (jsonHas(js, len, "user")) {

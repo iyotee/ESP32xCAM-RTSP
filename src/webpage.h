@@ -401,8 +401,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   <div class="panel">
     <div class="panel-head">S&eacute;curit&eacute; <span class="tag">RTSP DIGEST / HTTP BASIC</span></div>
     <div class="panel-body">
-      <label class="fld"><input type="checkbox" id="auth-rtsp"> Protéger le flux RTSP (Digest)</label>
-      <label class="fld"><input type="checkbox" id="auth-http"> Protéger la page web / MJPEG (Basic)</label>
+      <label class="fld"><input type="checkbox" id="auth-http"> Protéger la page web / API (Basic)</label>
+      <div style="font-size:9px;color:var(--cy-dim);letter-spacing:.08em;margin:-4px 0 4px">
+        Le flux RTSP est servi sans authentification.
+      </div>
       <form style="display:contents" onsubmit="return false">
         <label class="fld">Utilisateur
           <input type="text" id="user" maxlength="24" autocomplete="off">
@@ -518,7 +520,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var resSel = $('res'), quality = $('quality'), qVal = $('q-val'),
-      authRtspCb = $('auth-rtsp'), authHttpCb = $('auth-http'),
+      authHttpCb = $('auth-http'),
       userIn = $('user'), passIn = $('pass'),
       portIn = $('rtspport'), pathIn = $('rtsppath'),
       panIn = $('panpin'), tiltIn = $('tiltpin'),
@@ -873,8 +875,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   $('btn-sec').addEventListener('click', function () {
     // pass is only sent when filled: an empty field keeps the stored password
     // instead of silently wiping it.
-    var q = '/settings?authrtsp=' + (authRtspCb.checked ? 1 : 0) +
-            '&authhttp=' + (authHttpCb.checked ? 1 : 0) +
+    var q = '/settings?authhttp=' + (authHttpCb.checked ? 1 : 0) +
             '&user=' + encodeURIComponent(userIn.value);
     if (passIn.value !== '') q += '&pass=' + encodeURIComponent(passIn.value);
     api(q).then(function () {
@@ -917,8 +918,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       });
     }
 
-    if (typeof s.authRtsp === 'boolean') authRtspCb.checked = s.authRtsp;
-    else if (typeof s.auth === 'boolean') authRtspCb.checked = s.auth;
     if (typeof s.authHttp === 'boolean') authHttpCb.checked = s.authHttp;
     else if (typeof s.auth === 'boolean') authHttpCb.checked = s.auth;
     if (typeof s.user === 'string') userIn.value = s.user;

@@ -47,8 +47,8 @@ constexpr uint16_t kRtpServerPort = 6970;      // even; RTCP uses kRtpServerPort
 constexpr size_t kRtpMaxPayload = 1400;
 
 // ---- Stream protection --------------------------------------------------------
-// Digest/Basic realm advertised in WWW-Authenticate challenges.
-constexpr const char *kAuthRealm = "esp32xcam";
+// RTSP is served without authentication; the web UI/API can require HTTP Basic
+// (realm "esp32xcam" is hardcoded in the 401 challenge).
 
 // ---- HTTP MJPEG -------------------------------------------------------------
 constexpr uint16_t kHttpPort = 80;

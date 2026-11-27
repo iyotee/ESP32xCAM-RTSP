@@ -71,7 +71,6 @@ class RtspSession {
 
   State state_ = State::kInit;
   char sessionId_[9] = {};
-  char nonce_[17] = {};  // Digest challenge for this connection
   rtsp::Transport transport_;
   sockaddr_in udpRtpDest_ = {};
   sockaddr_in udpRtcpDest_ = {};
