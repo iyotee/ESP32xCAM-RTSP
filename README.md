@@ -648,7 +648,6 @@ ESP32xCAM-RTSP/
 │       ├── Socket            RAII non-blocking lwIP sockets
 │       └── Outbox.h          ordered transmit queue, zero-copy tail, stall detection
 ├── test/                     Unity tests run on the host (pio test -e native)
-├── tools/                    FFmpeg-based validation scripts
 ├── .github/workflows/ci.yml  build + size check + unit tests
 ├── partitions_ota.csv        4 MB layout with two OTA slots
 └── platformio.ini            one environment per supported board + native tests
@@ -789,24 +788,6 @@ cp include/secrets.h.example include/secrets.h
 pio run -e esp32cam
 ```
 
-Two FFmpeg checks are included in [`tools/`](tools/):
-
-- **Offline packetization check** (no camera required; needs `g++` and FFmpeg):
-
-  ```bash
-  python tools/ffmpeg_loopback.py path/to/camera-image.jpg 30 1
-  ```
-
-  It packetizes the supplied JPEG and checks that FFmpeg decodes every frame
-  identically to the source, without JPEG/RTP warnings.
-- **Live camera check** (needs a flashed camera and FFmpeg):
-
-  ```bash
-  python tools/rtsp_check.py <ip> --seconds 60 --tcp 2 --udp 1 --http 1 --fps 10
-  ```
-
-  It reports frame rate and decoding warnings for concurrent RTSP and HTTP clients.
-
 ---
 
 ## 🩺 Troubleshooting
@@ -869,14 +850,13 @@ See [Supported hardware](#-supported-hardware) for current status.
 ## 🤝 Contributing
 
 Contributions and bug reports are welcome. For changes to the protocol libraries,
-run the native unit tests and the offline FFmpeg check. For firmware changes, also
-build the `esp32cam` environment and, when hardware is available, run the live
-camera check:
+run the native unit tests. For firmware changes, also build the `esp32cam`
+environment and, when hardware is available, verify the stream with FFmpeg:
 
 ```bash
 pio test -e native
 pio run -e esp32cam
-python tools/ffmpeg_loopback.py path/to/camera-image.jpg 30 1
+ffplay -rtsp_transport tcp rtsp://<ip>:8554/live/ch00_0
 ```
 
 Do not include local credentials, generated firmware, or other private test data in
