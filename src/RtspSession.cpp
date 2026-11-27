@@ -190,8 +190,9 @@ void RtspSession::handle(const rtsp::Message &m, uint64_t nowUs, const RtspShare
   log_d("RTSP %.*s %.*s", svLen(m.method, 16), m.method.data(), svLen(m.uri, kMaxUri), m.uri.data());
   const std::string_view method = m.method;
   // Digest auth (RFC 2617): OPTIONS stays open for discovery, every other
-  // method needs valid credentials when stream protection is enabled.
-  if (method != "OPTIONS" && settings::streamAuth() &&
+  // method needs valid credentials when RTSP protection is enabled. This is
+  // independent from the HTTP/web UI Basic auth setting.
+  if (method != "OPTIONS" && settings::rtspAuth() &&
       !auth::digestOk(method, m.uri, m.authorization, settings::rtspUser(), settings::rtspPass(),
                       nonce_)) {
     char hdr[192];

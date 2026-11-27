@@ -144,6 +144,7 @@ size_t settingsJson(char *out, size_t cap) {
   const settings::ImageCtl &im = settings::imageCtl();
   int n = snprintf(out, cap,
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
+                   "\"authRtsp\":%s,\"authHttp\":%s,"
                    "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\","
                    "\"panPin\":%d,\"tiltPin\":%d,"
                    "\"ctl\":{\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
@@ -154,7 +155,10 @@ size_t settingsJson(char *out, size_t cap) {
                    int(camera::running() ? camera::frameSize() : settings::frameSize()),
                    frameSizeName(int(camera::running() ? camera::frameSize() : settings::frameSize())),
                    camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
-                   settings::streamAuth() ? "true" : "false", settings::rtspUser().c_str(),
+                   settings::rtspAuth() ? "true" : "false",
+                   settings::rtspAuth() ? "true" : "false",
+                   settings::httpAuth() ? "true" : "false",
+                   settings::rtspUser().c_str(),
                    unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
                    settings::panPin(), settings::tiltPin(),
                    im.flipV ? "true" : "false", im.flipH ? "true" : "false",
@@ -253,11 +257,17 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
 void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSessions) {
   char response[768];
   int n = 0;
-  // Stream protection (settings): HTTP Basic, same credentials as RTSP Digest.
-  // The browser prompts once and then every fetch/<img> carries the header.
+  // HTTP Basic protection for the web UI / MJPEG / API (settings::httpAuth),
+  // independent from the RTSP Digest setting. Credentials are shared.
   // POST /onvif/ stays open: NVR/ONVIF clients cannot do HTTP auth and the
   // endpoint exposes metadata only, never the video.
-  if (settings::streamAuth() && !startsWith(c.rx, "POST /onvif/") &&
+  // Recovery paths reachable without auth so a locked-out device can always
+  // be recovered from the LAN: ?factory=1 wipes everything, ?authreset=1 only
+  // disables authentication and restores the default credentials.
+  const bool recoveryReq =
+      isGet(c.rx, "/settings") &&
+      (strstr(c.rx, "factory=1") != nullptr || strstr(c.rx, "authreset=1") != nullptr);
+  if (settings::httpAuth() && !recoveryReq && !startsWith(c.rx, "POST /onvif/") &&
       !auth::basicOk(authHeader(c.rx), settings::rtspUser(), settings::rtspPass())) {
     static const char unauth[] =
         "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"esp32xcam\"\r\n"
@@ -302,7 +312,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            flashlight::on() ? "true" : "false",
                            int(camera::running() ? camera::frameSize() : settings::frameSize()),
                            camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
-                           settings::streamAuth() ? "true" : "false",
+                           settings::rtspAuth() ? "true" : "false",
                            unsigned(settings::rtspPort()), settings::rtspPath().c_str(), iw, ih);
     n = snprintf(response, sizeof(response),
                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
@@ -624,7 +634,15 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     if ((p = queryParam(c.rx, "framesize", val, sizeof(val))) != nullptr) ok = applyFrameSize(atoi(p));
     if (ok && (p = queryParam(c.rx, "quality", val, sizeof(val))) != nullptr) ok = applyQuality(atoi(p));
     if (ok && (p = queryParam(c.rx, "auth", val, sizeof(val))) != nullptr) {
-      settings::setStreamAuth(atoi(p) != 0);
+      // Legacy single flag: toggles both protocols at once.
+      settings::setAuthRtsp(atoi(p) != 0);
+      settings::setAuthHttp(atoi(p) != 0);
+    }
+    if (ok && (p = queryParam(c.rx, "authrtsp", val, sizeof(val))) != nullptr) {
+      settings::setAuthRtsp(atoi(p) != 0);
+    }
+    if (ok && (p = queryParam(c.rx, "authhttp", val, sizeof(val))) != nullptr) {
+      settings::setAuthHttp(atoi(p) != 0);
     }
     if (ok && (p = queryParam(c.rx, "rtspport", val, sizeof(val))) != nullptr) {
       const int oldPort = settings::rtspPort();
@@ -709,6 +727,9 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     if (ok && queryParam(c.rx, "imgreset", val, sizeof(val)) != nullptr) {
       settings::resetImageCtl();
       camera::applyImage();
+    }
+    if (ok && queryParam(c.rx, "authreset", val, sizeof(val)) != nullptr) {
+      settings::resetAuth();
     }
     if (ok && queryParam(c.rx, "factory", val, sizeof(val)) != nullptr) {
       settings::factoryReset();

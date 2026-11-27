@@ -268,8 +268,8 @@ All later updates can be done [over the air](#-ota-firmware-updates).
 | HTTP MJPEG | `http://<ip>/mjpeg` | `multipart/x-mixed-replace`, CORS enabled |
 | Snapshot | `http://<ip>/jpg` | one JPEG, `Content-Length` set |
 | Status page | `http://<ip>/` | live preview, PTZ, settings |
-| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `auth`, `user`, `frameSizes[]` |
-| Settings change | `GET http://<ip>/settings?framesize=N&quality=N&auth=0|1&user=..&pass=..` | applied live, persisted in NVS |
+| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `authRtsp`, `authHttp`, `user`, `frameSizes[]` |
+| Settings change | `GET http://<ip>/settings?framesize=N&quality=N&authrtsp=0\|1&authhttp=0\|1&user=..&pass=..` | applied live, persisted in NVS |
 | OTA upload page | `http://<ip>:3232/` | HTTP Basic auth |
 | OTA upload endpoint | `POST http://<ip>:3232/upload` | multipart field `firmware` |
 
@@ -279,12 +279,16 @@ The device also registers the DHCP hostname **`esp32xcam`**.
 
 - **Resolution & JPEG quality** can be changed without reflashing: QVGA → UXGA
   (limited to QVGA on boards without PSRAM). Persisted in NVS.
-- **Stream protection** (`auth=1`): RTSP requires **Digest** authentication
-  (RFC 2617, realm `esp32xcam`) and HTTP requires **Basic** — same credentials,
-  set from the *Sécurité* card of the web page or `user=`/`pass=` on
-  `/settings`. `OPTIONS` stays open for discovery; `POST /onvif/` stays open for
-  NVR clients. Note this authenticates access only — RTSP has no practical TLS
-  mode, so the video remains readable on the local network.
+- **Stream protection**: two independent toggles — `authrtsp=1` makes RTSP
+  require **Digest** authentication (RFC 2617, realm `esp32xcam`) while
+  `authhttp=1` makes the web page, MJPEG and API require **Basic**. They share
+  the same credentials (`user=`/`pass=` on `/settings`, or the *Sécurité* card
+  of the web page); an empty user falls back to `admin`. RTSP `OPTIONS` stays
+  open for discovery and `POST /onvif/` stays open for NVR clients. If you get
+  locked out, `GET /settings?authreset=1` disables both authentications without
+  touching any other setting (`?factory=1` does a full reset). Note this
+  authenticates access only — RTSP has no practical TLS mode, so the video
+  remains readable on the local network.
 
 ---
 

@@ -401,7 +401,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   <div class="panel">
     <div class="panel-head">S&eacute;curit&eacute; <span class="tag">RTSP DIGEST / HTTP BASIC</span></div>
     <div class="panel-body">
-      <label class="fld"><input type="checkbox" id="auth"> Exiger login / mot de passe</label>
+      <label class="fld"><input type="checkbox" id="auth-rtsp"> Protéger le flux RTSP (Digest)</label>
+      <label class="fld"><input type="checkbox" id="auth-http"> Protéger la page web / MJPEG (Basic)</label>
       <form style="display:contents" onsubmit="return false">
         <label class="fld">Utilisateur
           <input type="text" id="user" maxlength="24" autocomplete="off">
@@ -517,7 +518,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var resSel = $('res'), quality = $('quality'), qVal = $('q-val'),
-      authCb = $('auth'), userIn = $('user'), passIn = $('pass'),
+      authRtspCb = $('auth-rtsp'), authHttpCb = $('auth-http'),
+      userIn = $('user'), passIn = $('pass'),
       portIn = $('rtspport'), pathIn = $('rtsppath'),
       panIn = $('panpin'), tiltIn = $('tiltpin'),
       vflipCb = $('vflip'), hflipCb = $('hflip'),
@@ -869,9 +871,12 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
 
   /* ---------- Sécurité ---------- */
   $('btn-sec').addEventListener('click', function () {
-    var q = '/settings?auth=' + (authCb.checked ? 1 : 0) +
-            '&user=' + encodeURIComponent(userIn.value) +
-            '&pass=' + encodeURIComponent(passIn.value);
+    // pass is only sent when filled: an empty field keeps the stored password
+    // instead of silently wiping it.
+    var q = '/settings?authrtsp=' + (authRtspCb.checked ? 1 : 0) +
+            '&authhttp=' + (authHttpCb.checked ? 1 : 0) +
+            '&user=' + encodeURIComponent(userIn.value);
+    if (passIn.value !== '') q += '&pass=' + encodeURIComponent(passIn.value);
     api(q).then(function () {
       passIn.value = '';
       say('sécurité enregistrée');
@@ -912,7 +917,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       });
     }
 
-    if (typeof s.auth === 'boolean') authCb.checked = s.auth;
+    if (typeof s.authRtsp === 'boolean') authRtspCb.checked = s.authRtsp;
+    else if (typeof s.auth === 'boolean') authRtspCb.checked = s.auth;
+    if (typeof s.authHttp === 'boolean') authHttpCb.checked = s.authHttp;
+    else if (typeof s.auth === 'boolean') authHttpCb.checked = s.auth;
     if (typeof s.user === 'string') userIn.value = s.user;
   }).catch(function () {});
 

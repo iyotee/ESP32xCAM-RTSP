@@ -19,7 +19,8 @@ uint16_t gRtspPort = cfg::kRtspPort;
 String gRtspPath = cfg::kRtspPath;
 int gPanPin = cfg::kPanServoPin;
 int gTiltPin = cfg::kTiltServoPin;
-bool gStreamAuth = false;
+bool gAuthRtsp = false;
+bool gAuthHttp = false;
 String gUser = "admin";
 String gPass;
 ImageCtl gImage;
@@ -40,7 +41,8 @@ void save() {
   prefs.putString("path", gRtspPath);
   prefs.putChar("ppan", int8_t(gPanPin));
   prefs.putChar("ptilt", int8_t(gTiltPin));
-  prefs.putBool("auth", gStreamAuth);
+  prefs.putBool("auth", gAuthRtsp);
+  prefs.putBool("authhttp", gAuthHttp);
   prefs.putString("user", gUser);
   prefs.putString("pass", gPass);
   prefs.putUChar("flip", uint8_t(gImage.flipV | (gImage.flipH << 1)));
@@ -91,7 +93,10 @@ bool begin() {
   const int tilt = prefs.getChar("ptilt", int8_t(cfg::kTiltServoPin));
   if (pan >= -1 && pan <= 48 && !pinOwnedByBoard(pan)) gPanPin = pan;
   if (tilt >= -1 && tilt <= 48 && !pinOwnedByBoard(tilt)) gTiltPin = tilt;
-  gStreamAuth = prefs.getBool("auth", false);
+  gAuthRtsp = prefs.getBool("auth", false);
+  // Older firmware had a single "auth" flag protecting both protocols; keep
+  // protecting HTTP too unless the user explicitly split them afterwards.
+  gAuthHttp = prefs.getBool("authhttp", gAuthRtsp);
   gUser = loadString("user", "admin");
   gPass = loadString("pass", "");
   const int flip = prefs.getUChar("flip", 0);
@@ -111,9 +116,9 @@ bool begin() {
   gImage.gain = prefs.getUChar("gain", 0);
   if (gUser.length() > kMaxUserLen) gUser = gUser.substring(0, kMaxUserLen);
   if (gPass.length() > kMaxPassLen) gPass = gPass.substring(0, kMaxPassLen);
-  log_i("settings: framesize %d, quality %d, port %u, path %s, auth %d, user %s",
+  log_i("settings: framesize %d, quality %d, port %u, path %s, auth rtsp/http %d/%d, user %s",
         int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
-        int(gStreamAuth), gUser.c_str());
+        int(gAuthRtsp), int(gAuthHttp), gUser.c_str());
   return true;
 }
 
@@ -121,7 +126,8 @@ framesize_t frameSize() { return gFrameSize; }
 int jpegQuality() { return gJpegQuality; }
 uint16_t rtspPort() { return gRtspPort; }
 const String &rtspPath() { return gRtspPath; }
-bool streamAuth() { return gStreamAuth; }
+bool rtspAuth() { return gAuthRtsp; }
+bool httpAuth() { return gAuthHttp; }
 const String &rtspUser() { return gUser; }
 const String &rtspPass() { return gPass; }
 int panPin() { return gPanPin; }
@@ -220,17 +226,30 @@ void factoryReset() {
   gRtspPath = cfg::kRtspPath;
   gPanPin = cfg::kPanServoPin;
   gTiltPin = cfg::kTiltServoPin;
-  gStreamAuth = false;
+  gAuthRtsp = false;
+  gAuthHttp = false;
   gUser = "admin";
   gPass = "";
   gImage = ImageCtl{};
 }
 
-void setStreamAuth(bool enabled) { gStreamAuth = enabled; save(); }
+void setAuthRtsp(bool enabled) { gAuthRtsp = enabled; save(); }
+void setAuthHttp(bool enabled) { gAuthHttp = enabled; save(); }
+
+void resetAuth() {
+  gAuthRtsp = false;
+  gAuthHttp = false;
+  gUser = "admin";
+  gPass = "";
+  save();
+}
 
 void setCredentials(const String &user, const String &pass) {
   gUser = user.length() > kMaxUserLen ? user.substring(0, kMaxUserLen) : user;
   gPass = pass.length() > kMaxPassLen ? pass.substring(0, kMaxPassLen) : pass;
+  // An empty username cannot be used in HTTP Basic or RTSP Digest — fall back
+  // to the documented default instead of locking everyone out.
+  if (gUser.length() == 0) gUser = "admin";
   save();
 }
 
@@ -238,14 +257,15 @@ size_t exportJson(char *out, size_t cap) {
   const ImageCtl &im = gImage;
   return size_t(snprintf(out, cap,
                           "{\"frameSize\":%d,\"quality\":%d,\"rtspPort\":%u,\"rtspPath\":\"%s\","
-                          "\"auth\":%s,\"user\":\"%s\",\"pass\":\"%s\","
+                          "\"auth\":%s,\"authRtsp\":%s,\"authHttp\":%s,\"user\":\"%s\",\"pass\":\"%s\","
                           "\"panPin\":%d,\"tiltPin\":%d,"
                           "\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
                           "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,"
                           "\"awb\":%s,\"awbGain\":%s,\"aec\":%s,\"agc\":%s,"
                           "\"aeLevel\":%d,\"exposure\":%u,\"gain\":%u}\n",
                           int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
-                          gStreamAuth ? "true" : "false", gUser.c_str(), gPass.c_str(),
+                          gAuthRtsp ? "true" : "false", gAuthRtsp ? "true" : "false",
+                          gAuthHttp ? "true" : "false", gUser.c_str(), gPass.c_str(),
                           gPanPin, gTiltPin, im.flipV ? "true" : "false",
                           im.flipH ? "true" : "false", int(im.brightness), int(im.contrast),
                           int(im.saturation), int(im.sharpness), int(im.effect),
@@ -335,7 +355,18 @@ bool importJson(const char *js, size_t len) {
     setServoPins(int(jsonInt(js, len, "panPin", gPanPin)),
                  int(jsonInt(js, len, "tiltPin", gTiltPin)));
   }
-  if (jsonHas(js, len, "auth")) setStreamAuth(jsonBool(js, len, "auth", gStreamAuth));
+  // "auth" is the legacy single flag: it maps to RTSP, and to HTTP only when
+  // no explicit authHttp/authRtsp key is present (old backups).
+  if (jsonHas(js, len, "authRtsp")) {
+    setAuthRtsp(jsonBool(js, len, "authRtsp", gAuthRtsp));
+  } else if (jsonHas(js, len, "auth")) {
+    setAuthRtsp(jsonBool(js, len, "auth", gAuthRtsp));
+  }
+  if (jsonHas(js, len, "authHttp")) {
+    setAuthHttp(jsonBool(js, len, "authHttp", gAuthHttp));
+  } else if (!jsonHas(js, len, "authRtsp") && jsonHas(js, len, "auth")) {
+    setAuthHttp(jsonBool(js, len, "auth", gAuthHttp));
+  }
   if (jsonHas(js, len, "user")) {
     jsonString(js, len, "user", tmp, sizeof(tmp));
     setCredentials(String(tmp), gPass);
