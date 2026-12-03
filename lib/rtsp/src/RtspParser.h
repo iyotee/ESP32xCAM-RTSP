@@ -55,6 +55,10 @@ enum class UriTarget : uint8_t { kNone, kStream, kTrack };
 // Classifies an absolute RTSP URI against the served stream path (e.g.
 // "stream=0") and its single track control name (e.g. "track1").
 UriTarget classifyUri(std::string_view uri, std::string_view streamPath, std::string_view track);
+// Same, also accepting `aliasPath` (an older URL kept alive across an upgrade).
+// An empty alias adds nothing.
+UriTarget classifyUriWithAlias(std::string_view uri, std::string_view streamPath, std::string_view aliasPath,
+                               std::string_view track);
 
 bool equalsIgnoreCase(std::string_view a, std::string_view b);
 

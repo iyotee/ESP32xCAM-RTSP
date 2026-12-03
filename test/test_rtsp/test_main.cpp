@@ -131,6 +131,19 @@ void test_uri_classification() {
   TEST_ASSERT_TRUE(cls("rtsp://1.2.3.4") == UriTarget::kNone);
 }
 
+static void test_uri_alias_keeps_a_legacy_path_working() {
+  auto cls = [](const char *uri) { return classifyUriWithAlias(uri, "live/ch00_0", "stream=0", "track1"); };
+  TEST_ASSERT_TRUE(cls("rtsp://h:8554/live/ch00_0/track1") == UriTarget::kTrack);
+  TEST_ASSERT_TRUE(cls("rtsp://h:8554/stream=0") == UriTarget::kStream);
+  TEST_ASSERT_TRUE(cls("rtsp://h:8554/stream=0/track1") == UriTarget::kTrack);
+  TEST_ASSERT_TRUE(cls("rtsp://h:8554/other") == UriTarget::kNone);
+}
+
+static void test_uri_empty_alias_matches_nothing_extra() {
+  TEST_ASSERT_TRUE(classifyUriWithAlias("rtsp://h:8554", "live", "", "track1") == UriTarget::kNone);
+  TEST_ASSERT_TRUE(classifyUriWithAlias("rtsp://h:8554/track1", "live", "", "track1") == UriTarget::kNone);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_full_request);
@@ -142,6 +155,8 @@ int main() {
   RUN_TEST(test_invalid_and_too_large);
   RUN_TEST(test_transport_header);
   RUN_TEST(test_uri_classification);
+  RUN_TEST(test_uri_alias_keeps_a_legacy_path_working);
+  RUN_TEST(test_uri_empty_alias_matches_nothing_extra);
   return UNITY_END();
 }
 

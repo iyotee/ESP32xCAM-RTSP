@@ -189,5 +189,12 @@ UriTarget classifyUri(std::string_view uri, std::string_view streamPath, std::st
   return rest == track ? UriTarget::kTrack : UriTarget::kNone;
 }
 
+UriTarget classifyUriWithAlias(std::string_view uri, std::string_view streamPath, std::string_view aliasPath,
+                               std::string_view track) {
+  const UriTarget target = classifyUri(uri, streamPath, track);
+  if (target != UriTarget::kNone || aliasPath.empty()) return target;
+  return classifyUri(uri, aliasPath, track);
+}
+
 }  // namespace rtsp
 
