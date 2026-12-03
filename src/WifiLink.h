@@ -14,7 +14,8 @@ const char *hostname();
 bool connected();
 // Blocks up to `timeoutMs` for the first IP address.
 bool waitConnected(uint32_t timeoutMs);
-// Restarts the association if the link stayed down too long (driver stuck).
+// Restarts the association while the link stays down, and the board itself when
+// the outage lasts cfg::kWifiRestartMs (driver stuck).
 void poll(uint32_t nowMs);
 
 }  // namespace wifilink

@@ -3,6 +3,7 @@
 #include <Update.h>
 #include <esp_ota_ops.h>
 
+#include "Supervisor.h"
 #include "config.h"
 
 // Arduino-ESP32 hook (esp32-hal-misc.c): defer the OTA verification that
@@ -94,6 +95,8 @@ void OtaServer::handleRollback() {
 }
 
 void OtaServer::handleUploadChunk() {
+  // The whole upload is parsed inside one loop turn, accepted or not.
+  supervisor::feed();
   HTTPUpload &upload = server_.upload();
   switch (upload.status) {
     case UPLOAD_FILE_START:

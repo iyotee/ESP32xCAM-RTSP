@@ -3,15 +3,15 @@
 #include <WiFi.h>
 #include <esp_mac.h>
 
+#include "LinkWatch.h"
+#include "Supervisor.h"
 #include "config.h"
 
 namespace wifilink {
 namespace {
 
-constexpr uint32_t kForceReconnectAfterMs = 30000;
-
 volatile bool gConnected = false;
-uint32_t gDownSinceMs = 0;
+supervise::LinkWatch gWatch(cfg::kWifiRetryMs, cfg::kWifiRestartMs);
 
 void onEvent(arduino_event_id_t event, arduino_event_info_t info) {
   switch (event) {
@@ -67,19 +67,21 @@ bool waitConnected(uint32_t timeoutMs) {
 }
 
 void poll(uint32_t nowMs) {
-  if (gConnected) {
-    gDownSinceMs = 0;
-    return;
-  }
-  if (gDownSinceMs == 0) {
-    gDownSinceMs = nowMs | 1;
-    return;
-  }
-  if (nowMs - gDownSinceMs > kForceReconnectAfterMs) {
-    log_w("WiFi still down after %u s: restarting association", unsigned(kForceReconnectAfterMs / 1000));
-    WiFi.disconnect(false, false);
-    WiFi.reconnect();
-    gDownSinceMs = nowMs | 1;
+  switch (gWatch.update(gConnected, nowMs)) {
+    case supervise::LinkAction::kReconnect:
+#ifdef XCAM_TEST_HOOKS
+      if (supervisor::testWifiDropped()) break;
+#endif
+      log_w("WiFi still down: restarting association");
+      WiFi.disconnect(false, false);
+      WiFi.reconnect();
+      break;
+    case supervise::LinkAction::kRestart:
+      log_e("no WiFi for %u s: restarting", unsigned(cfg::kWifiRestartMs / 1000));
+      supervisor::restartForNoWifi();
+      break;
+    case supervise::LinkAction::kNone:
+      break;
   }
 }
 

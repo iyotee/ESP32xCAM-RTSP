@@ -143,7 +143,9 @@ specifies. Compared on the same board:
   `$` frames from the client, oversized requests (`413`) and garbage (`400`) are all
   handled safely.
 - **Event-driven WiFi** with automatic reconnection, plus a watchdog that restarts the
-  association if the link stays down for 30 s.
+  association every 30 s while the link stays down, and the board after 5 minutes.
+- **Loop watchdog**: a main loop stuck for 15 s reboots the board. `/status` counts
+  these restarts (`sys.crashRestarts`, `sys.wifiRestarts`) across power cycles.
 - **Camera auto-recovery**: initialization is retried every 5 s on failure.
 
 ### Operations
@@ -658,6 +660,8 @@ ESP32xCAM-RTSP/
 │   │   └── Rtcp              RTCP Sender Report + SDES CNAME
 │   ├── rtsp/
 │   │   └── RtspParser        incremental bounded parser, Transport header, URI matching
+│   ├── supervise/
+│   │   └── LinkWatch         when to retry WiFi and when to restart
 │   └── webutil/
 │       ├── HttpQuery         query parameters, unauthenticated recovery rule
 │       └── TcpBudget         limits for the enlarged TCP send buffer
@@ -670,6 +674,7 @@ ESP32xCAM-RTSP/
 │   ├── HttpMjpegServer       non-blocking HTTP/1.1, multipart stream, snapshot
 │   ├── OtaServer             authenticated upload, rollback guard
 │   ├── WifiLink              station mode, events, reconnection watchdog
+│   ├── Supervisor            loop watchdog, restart counters
 │   └── net/
 │       ├── Socket            RAII non-blocking lwIP sockets
 │       ├── TcpTuning         extra TCP send buffer for video connections

@@ -1,0 +1,7 @@
+{
+  "name": "supervise",
+  "version": "1.0.0",
+  "description": "Recovery rules for an unattended camera (platform independent)",
+  "frameworks": "*",
+  "platforms": "*"
+}

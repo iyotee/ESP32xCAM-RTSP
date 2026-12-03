@@ -21,6 +21,7 @@
 #include "Ptz.h"
 #include "RtspServer.h"
 #include "Settings.h"
+#include "Supervisor.h"
 #include "WifiLink.h"
 #include "config.h"
 
@@ -68,6 +69,7 @@ void setup() {
   logcap::begin();  // capture every ESP_LOG line for the /logs endpoint
   log_i("%s starting, reset reason %d", cfg::kServerName, int(esp_reset_reason()));
 
+  supervisor::begin();  // count a watchdog or crash restart
   settings::begin();  // NVS: frame size, quality, stream credentials
   SPIFFS.begin(true);  // snapshot storage for /snap + /files (non-fatal)
   wifilink::begin();
@@ -109,6 +111,7 @@ void setup() {
   gLastStatsMs = millis();
   log_i("ready: rtsp://%s:%u/%s  http://%s/mjpeg", WiFi.localIP().toString().c_str(),
         unsigned(settings::rtspPort()), settings::rtspPath().c_str(), WiFi.localIP().toString().c_str());
+  supervisor::watchLoop();  // last: setup() may legitimately take long
 }
 
 void loop() {

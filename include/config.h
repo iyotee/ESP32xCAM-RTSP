@@ -76,6 +76,13 @@ constexpr int kFlashPin = board::kFlashLed;
 // ---- OTA --------------------------------------------------------------------
 constexpr uint16_t kOtaPort = 3232;
 
+// ---- Unattended recovery ------------------------------------------------------
+// The main loop must come round within this time or the board reboots.
+constexpr uint32_t kLoopWatchdogMs = 15000;
+// While WiFi is down: a fresh association at each interval, then a restart.
+constexpr uint32_t kWifiRetryMs = 30000;
+constexpr uint32_t kWifiRestartMs = 5 * 60 * 1000;
+
 // ---- Network robustness -----------------------------------------------------
 // A socket write that cannot make progress for this long drops the client.
 constexpr uint32_t kSendStallTimeoutMs = 1500;
