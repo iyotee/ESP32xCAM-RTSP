@@ -13,4 +13,9 @@ bool mayGrow(uint16_t extra, unsigned grownSockets, size_t freeInternalHeap) {
   return extra != 0 && grownSockets < kMaxGrownSockets && freeInternalHeap >= kMinFreeInternalHeap;
 }
 
+size_t sendAllowance(size_t freeInternalHeap, size_t stockRoom) {
+  const size_t heapRoom = freeInternalHeap > kHeapFloor ? (freeInternalHeap - kHeapFloor) / 2 : 0;
+  return heapRoom > stockRoom ? heapRoom : stockRoom;
+}
+
 }  // namespace tcpbudget

@@ -298,7 +298,10 @@ bytes of its MAC address), so several cameras can share a network:
   allows only 5744 unacknowledged bytes per connection, so a video stream over
   TCP stalls whenever WiFi latency rises. `tcpbuf` grants video connections that
   much extra send buffer (2048–17232), at most two at a time and only while more
-  than 64 KB of internal heap is free. Applies to connections opened afterwards.
+  than 64 KB of internal heap is free. On the classic ESP32 that data sits in
+  internal RAM, so an enlarged connection is throttled back toward the standard
+  window to keep 36 KB free; the ESP32-S3 builds buffer it in PSRAM. Applies to
+  connections opened afterwards.
 
 ---
 

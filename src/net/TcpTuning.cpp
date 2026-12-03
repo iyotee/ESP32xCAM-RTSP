@@ -2,6 +2,7 @@
 
 #include <esp32-hal-log.h>
 #include <esp_heap_caps.h>
+#include <sdkconfig.h>
 #include <lwip/api.h>
 #include <lwip/tcp.h>
 #include <lwip/tcpip.h>
@@ -18,22 +19,45 @@ namespace {
 
 unsigned gGrown = 0;
 
+// The established TCP pcb behind `fd`, or nullptr. Call with the core locked.
+struct tcp_pcb *establishedPcb(int fd) {
+  struct lwip_sock *entry = lwip_socket_dbg_get_socket(fd);
+  if (entry == nullptr || entry->conn == nullptr || NETCONNTYPE_GROUP(netconn_type(entry->conn)) != NETCONN_TCP) {
+    return nullptr;
+  }
+  struct tcp_pcb *pcb = entry->conn->pcb.tcp;
+  return pcb != nullptr && pcb->state == ESTABLISHED ? pcb : nullptr;
+}
+
 // lwIP offers no per-socket API for this: add to the pcb's free send space
 // while holding the TCP/IP core lock. ACKs keep the enlarged budget.
 bool addCredit(int fd, uint16_t extra) {
   bool done = false;
   LOCK_TCPIP_CORE();
-  struct lwip_sock *entry = lwip_socket_dbg_get_socket(fd);
-  if (entry != nullptr && entry->conn != nullptr && NETCONNTYPE_GROUP(netconn_type(entry->conn)) == NETCONN_TCP) {
-    struct tcp_pcb *pcb = entry->conn->pcb.tcp;
-    if (pcb != nullptr && pcb->state == ESTABLISHED && uint32_t(pcb->snd_buf) + extra <= 0xFFFFu) {
-      pcb->snd_buf = static_cast<tcpwnd_size_t>(pcb->snd_buf + extra);
-      done = true;
-    }
+  struct tcp_pcb *pcb = establishedPcb(fd);
+  if (pcb != nullptr && uint32_t(pcb->snd_buf) + extra <= 0xFFFFu) {
+    pcb->snd_buf = static_cast<tcpwnd_size_t>(pcb->snd_buf + extra);
+    done = true;
   }
   UNLOCK_TCPIP_CORE();
   return done;
 }
+
+#if !CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+// What is left of the standard TCP_SND_BUF window on an enlarged socket.
+size_t stockRoom(int fd, uint16_t extra) {
+  size_t room = 0;
+  LOCK_TCPIP_CORE();
+  const struct tcp_pcb *pcb = establishedPcb(fd);
+  if (pcb != nullptr) {
+    const size_t total = size_t(TCP_SND_BUF) + extra;
+    const size_t queued = total > pcb->snd_buf ? total - pcb->snd_buf : 0;
+    room = queued < size_t(TCP_SND_BUF) ? size_t(TCP_SND_BUF) - queued : 0;
+  }
+  UNLOCK_TCPIP_CORE();
+  return room;
+}
+#endif
 
 }  // namespace
 
@@ -52,6 +76,7 @@ bool SendBoost::grow(const Socket &s, uint16_t extra) {
     return false;
   }
   held_ = true;
+  extra_ = extra;
   ++gGrown;
   log_i("TCP send buffer +%u B (%u enlarged socket(s))", unsigned(extra), gGrown);
   return true;
@@ -61,6 +86,17 @@ void SendBoost::release() {
   if (!held_) return;
   held_ = false;
   --gGrown;
+}
+
+size_t SendBoost::allowance(const Socket &s) const {
+#if CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+  (void)s;
+  return SIZE_MAX;  // queued TCP data lives in PSRAM
+#else
+  if (!held_ || !s.valid()) return SIZE_MAX;
+  return tcpbudget::sendAllowance(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                                  stockRoom(s.fd(), extra_));
+#endif
 }
 
 unsigned SendBoost::active() { return gGrown; }

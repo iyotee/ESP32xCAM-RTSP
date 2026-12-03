@@ -6,8 +6,13 @@
 // rises. SendBoost grants one socket extra send-buffer credit (see TcpBudget
 // for the limits). It holds one of the few "enlarged socket" places until
 // release() or destruction.
+//
+// On the classic ESP32 queued data (lwIP and WiFi driver copies) lives in
+// internal RAM, so allowance() throttles an enlarged socket when that heap
+// runs low. The ESP32-S3 builds keep those buffers in PSRAM.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "net/Socket.h"
@@ -25,10 +30,13 @@ class SendBoost {
   bool grow(const Socket &s, uint16_t extra);
   // Gives the place back (the credit itself dies with the connection).
   void release();
+  // Bytes `s` may hand to lwIP now (SIZE_MAX when not enlarged).
+  size_t allowance(const Socket &s) const;
   static unsigned active();
 
  private:
   bool held_ = false;
+  uint16_t extra_ = 0;
 };
 
 }  // namespace net

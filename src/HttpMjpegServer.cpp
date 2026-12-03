@@ -952,7 +952,7 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
   // forever because browsers never retry a dead <img> stream.
   const bool isVideo = c.mode == Mode::kStream || c.mode == Mode::kSnapshot;
   const uint32_t stallMs = isVideo ? 10000 : cfg::kSendStallTimeoutMs;
-  switch (c.out.flush(c.sock, nowMs, stallMs)) {
+  switch (c.out.flush(c.sock, nowMs, stallMs, c.boost.allowance(c.sock))) {
     case net::FlushResult::kFailed:
       close(c, "tcp send stall/error");
       return;

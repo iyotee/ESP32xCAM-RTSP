@@ -80,7 +80,7 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
     // backpressure like the MJPEG server does, or a crowded WiFi link kills the
     // stream outright. Control-only traffic still uses the tight timeout.
     const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
-    const net::FlushResult result = out_.flush(sock_, nowMs, stallMs);
+    const net::FlushResult result = out_.flush(sock_, nowMs, stallMs, boost_.allowance(sock_));
     if (result == net::FlushResult::kFailed) {
       close("send failed or stalled");
       return;

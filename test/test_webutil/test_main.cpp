@@ -1,7 +1,5 @@
 #include <unity.h>
 
-#include <string.h>
-
 #include "HttpQuery.h"
 #include "TcpBudget.h"
 
@@ -72,8 +70,22 @@ static void test_tcp_growth_respects_socket_count_and_heap() {
   TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 0, 64 * 1024 - 1));
 }
 
+static void test_send_allowance_spends_only_heap_above_the_floor() {
+  // Every queued byte costs about two: lwIP's copy and the WiFi driver's.
+  TEST_ASSERT_EQUAL_size_t(17 * 1024, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 0));
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor, 0));
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(1024, 0));
+}
+
+static void test_send_allowance_never_goes_below_the_stock_window() {
+  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(1024, 5744));
+  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 4096, 5744));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_send_allowance_spends_only_heap_above_the_floor);
+  RUN_TEST(test_send_allowance_never_goes_below_the_stock_window);
   RUN_TEST(test_param_reads_a_value_from_the_request_line);
   RUN_TEST(test_param_decodes_percent_escapes_and_truncates);
   RUN_TEST(test_param_requires_the_whole_key);

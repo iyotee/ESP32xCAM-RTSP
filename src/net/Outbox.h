@@ -58,13 +58,17 @@ class Outbox {
     stalled_ = false;
   }
 
-  FlushResult flush(const Socket &s, uint32_t nowMs, uint32_t stallTimeoutMs) {
+  // `maxBytes` bounds what this call hands to the socket (see net::SendBoost);
+  // an exhausted bound counts like a socket that would block.
+  FlushResult flush(const Socket &s, uint32_t nowMs, uint32_t stallTimeoutMs, size_t maxBytes = SIZE_MAX) {
     while (!empty()) {
       const bool internal = pos_ < len_;
       const uint8_t *data = internal ? buf_ + pos_ : ext_;
-      const size_t n = internal ? len_ - pos_ : extLen_;
-      const IoResult r = sendSome(s, data, n);
+      size_t n = internal ? len_ - pos_ : extLen_;
+      if (n > maxBytes) n = maxBytes;
+      const IoResult r = n == 0 ? IoResult{IoStatus::kWouldBlock, 0} : sendSome(s, data, n);
       if (r.status == IoStatus::kOk) {
+        maxBytes -= r.bytes;
         stalled_ = false;
         if (internal) {
           pos_ += r.bytes;
