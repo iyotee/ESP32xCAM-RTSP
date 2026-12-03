@@ -6,8 +6,8 @@
 
 #include <esp_system.h>
 #include <esp32-hal-log.h>
+#include <esp_flash.h>
 #include <esp_heap_caps.h>
-#include <ctype.h>
 #include <new>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +16,7 @@
 #include "Auth.h"
 #include "Camera.h"
 #include "Flashlight.h"
+#include "HttpQuery.h"
 #include "LogCapture.h"
 #include "Onvif.h"
 #include "Ptz.h"
@@ -23,12 +24,18 @@
 #include "mem_caps.h"
 #include "webpage.h"
 
+// PlatformIO environment name, injected by platformio.ini for /status.
+#ifndef XCAM_PIOENV
+#define XCAM_PIOENV "unknown"
+#endif
+
 namespace {
 
 constexpr uint32_t kRequestTimeoutMs = 5000;
 constexpr uint32_t kNoFrameTimeoutMs = 10000;
 constexpr char kBoundary[] = "esp32camframe";
 constexpr char kBusy[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+constexpr size_t kStatusCapacity = 1536;  // /status JSON, built on the heap
 
 bool startsWith(const char *s, const char *prefix) { return strncmp(s, prefix, strlen(prefix)) == 0; }
 
@@ -37,35 +44,6 @@ bool isGet(const char *request, const char *path) {
   if (!startsWith(request, "GET ")) return false;
   const size_t n = strlen(path);
   return strncmp(request + 4, path, n) == 0 && (request[4 + n] == ' ' || request[4 + n] == '?');
-}
-
-// Value of `name=` in the request query string, or nullptr. Copied into `out`
-// (NUL-terminated, truncated at `cap`).
-const char *queryParam(const char *request, const char *name, char *out, size_t cap) {
-  const char *q = strchr(request, '?');
-  if (q == nullptr) return nullptr;
-  const size_t n = strlen(name);
-  const char *p = q + 1;
-  while (*p != '\0' && *p != ' ') {
-    if (strncmp(p, name, n) == 0 && p[n] == '=') {
-      p += n + 1;
-      size_t i = 0;
-      while (*p != '\0' && *p != '&' && *p != ' ' && i + 1 < cap) {
-        if (*p == '%' && isxdigit(uint8_t(p[1])) && isxdigit(uint8_t(p[2]))) {
-          auto hex = [](char c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; };
-          out[i++] = char(hex(p[1]) * 16 + hex(p[2]));
-          p += 3;
-        } else {
-          out[i++] = *p++;
-        }
-      }
-      out[i] = '\0';
-      return out;
-    }
-    while (*p != '&' && *p != ' ' && *p != '\0') ++p;  // skip this pair
-    if (*p == '&') ++p;                               // continue after it
-  }
-  return nullptr;
 }
 
 // "Authorization: <scheme> <credentials>" header value, as a view into `req`.
@@ -223,6 +201,8 @@ void HttpMjpegServer::close(Client &c, const char *why) {
   c.boost.release();
   c.mode = Mode::kRequest;
   c.rxLen = 0;
+  memcaps::free(c.ownedBody);
+  c.ownedBody = nullptr;
   memcaps::free(c.onvifBody);
   c.onvifBody = nullptr;
   c.onvifLen = 0;
@@ -257,17 +237,14 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
 void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSessions) {
   char response[768];
   int n = 0;
-  // HTTP Basic protection for the web UI / MJPEG / API (settings::httpAuth),
-  // independent from the RTSP Digest setting. Credentials are shared.
+  // HTTP Basic protection for the web UI / MJPEG / API (settings::httpAuth).
   // POST /onvif/ stays open: NVR/ONVIF clients cannot do HTTP auth and the
   // endpoint exposes metadata only, never the video.
   // Recovery paths reachable without auth so a locked-out device can always
   // be recovered from the LAN: ?factory=1 wipes everything, ?authreset=1 only
-  // disables authentication and restores the default credentials.
-  const bool recoveryReq =
-      isGet(c.rx, "/settings") &&
-      (strstr(c.rx, "factory=1") != nullptr || strstr(c.rx, "authreset=1") != nullptr);
-  if (settings::httpAuth() && !recoveryReq && !startsWith(c.rx, "POST /onvif/") &&
+  // disables authentication and restores the default credentials. Neither may
+  // be combined with another parameter (export would leak the password).
+  if (settings::httpAuth() && !httpquery::isRecoveryRequest(c.rx) && !startsWith(c.rx, "POST /onvif/") &&
       !auth::basicOk(authHeader(c.rx), settings::rtspUser(), settings::rtspPass())) {
     static const char unauth[] =
         "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"esp32xcam\"\r\n"
@@ -277,48 +254,62 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     return;
   }
   if (isGet(c.rx, "/status")) {
+    // The JSON outgrows any comfortable stack buffer: one heap block, kept.
+    static char *body = nullptr;
+    if (body == nullptr) body = static_cast<char *>(memcaps::malloc(kStatusCapacity));
     const FrameHub::Stats &t = hub.peekTotals();
     int iw = 0, ih = 0;
     frameSizeDims(int(camera::running() ? camera::frameSize() : settings::frameSize()), &iw, &ih);
-    char body[640];
-    const int b = snprintf(body, sizeof(body),
-                           "{\"camera\":{\"running\":%s,\"pid\":\"0x%04x\",\"initError\":%d},"
-                           "\"frames\":{\"captured\":%lu,\"lastSize\":%u,\"captureFailed\":%lu,"
-                           "\"rtpRejected\":%lu,\"noFreeSlot\":%lu,\"grabStalls\":%lu,"
-                           "\"maxGrabMs\":%lu,\"lastJpegError\":\"%s\"},"
-                           "\"mem\":{\"heap\":%u,\"psram\":%u},"
-                           "\"net\":{\"rssi\":%d,\"channel\":%d,\"txPower\":%d,\"rtspSessions\":%u},"
-                           "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
-                           "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d,"
-                           "\"panPin\":%d,\"tiltPin\":%d},"
-                           "\"flash\":{\"running\":%s,\"on\":%s},"
-                           "\"image\":{\"frameSize\":%d,\"quality\":%d,\"auth\":%s,"
-                           "\"rtspPort\":%u,\"rtspPath\":\"%s\",\"w\":%d,\"h\":%d}}\n",
-                           camera::running() ? "true" : "false", unsigned(camera::sensorPid()),
-                           camera::lastInitError(), static_cast<unsigned long>(t.captured),
-                           unsigned(t.lastSize), static_cast<unsigned long>(t.captureFailed),
-                           static_cast<unsigned long>(t.rtpRejected),
-                           static_cast<unsigned long>(t.noFreeSlot),
-                           static_cast<unsigned long>(t.grabStalls),
-                           static_cast<unsigned long>(t.maxGrabMs),
-                           rtpjpeg::toString(hub.lastJpegError()),
-                           unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
-                           unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), WiFi.RSSI(), int(WiFi.channel()),
-                           int(WiFi.getTxPower()), unsigned(rtspSessions),
-                           static_cast<unsigned long>(millis() / 1000), WiFi.localIP().toString().c_str(),
-                           WiFi.macAddress().c_str(), int(esp_reset_reason()), ptz::running() ? "true" : "false",
-                           ptz::pan(), ptz::tilt(), settings::panPin(), settings::tiltPin(),
-                           flashlight::running() ? "true" : "false",
-                           flashlight::on() ? "true" : "false",
-                           int(camera::running() ? camera::frameSize() : settings::frameSize()),
-                           camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
-                           settings::httpAuth() ? "true" : "false",
-                           unsigned(settings::rtspPort()), settings::rtspPath().c_str(), iw, ih);
+    uint32_t flashChip = 0;
+    if (esp_flash_get_physical_size(nullptr, &flashChip) != ESP_OK) flashChip = 0;
+    const int b = body == nullptr ? -1 : snprintf(
+        body, kStatusCapacity,
+        "{\"camera\":{\"running\":%s,\"pid\":\"0x%04x\",\"initError\":%d},"
+        "\"frames\":{\"captured\":%lu,\"lastSize\":%u,\"captureFailed\":%lu,"
+        "\"rtpRejected\":%lu,\"noFreeSlot\":%lu,\"grabStalls\":%lu,"
+        "\"maxGrabMs\":%lu,\"lastJpegError\":\"%s\"},"
+        "\"mem\":{\"heap\":%u,\"minHeap\":%u,\"maxBlock\":%u,\"psram\":%u},"
+        "\"net\":{\"rssi\":%d,\"channel\":%d,\"txPower\":%d,\"rtspSessions\":%u,"
+        "\"tcpbuf\":%u,\"enlargedSockets\":%u},"
+        "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
+        "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d,"
+        "\"panPin\":%d,\"tiltPin\":%d},"
+        "\"flash\":{\"running\":%s,\"on\":%s},"
+        "\"image\":{\"frameSize\":%d,\"quality\":%d,\"auth\":%s,"
+        "\"rtspPort\":%u,\"rtspPath\":\"%s\",\"w\":%d,\"h\":%d},"
+        "\"build\":{\"env\":\"%s\",\"board\":\"%s\",\"chip\":\"%s\",\"flash\":%u,"
+        "\"flashChip\":%u,\"psramSize\":%u,\"built\":\"%s %s\"}}\n",
+        camera::running() ? "true" : "false", unsigned(camera::sensorPid()), camera::lastInitError(),
+        static_cast<unsigned long>(t.captured), unsigned(t.lastSize),
+        static_cast<unsigned long>(t.captureFailed), static_cast<unsigned long>(t.rtpRejected),
+        static_cast<unsigned long>(t.noFreeSlot), static_cast<unsigned long>(t.grabStalls),
+        static_cast<unsigned long>(t.maxGrabMs), rtpjpeg::toString(hub.lastJpegError()),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
+        unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
+        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), WiFi.RSSI(), int(WiFi.channel()),
+        int(WiFi.getTxPower()), unsigned(rtspSessions), unsigned(settings::tcpExtra()),
+        net::SendBoost::active(), static_cast<unsigned long>(millis() / 1000),
+        WiFi.localIP().toString().c_str(), WiFi.macAddress().c_str(), int(esp_reset_reason()),
+        ptz::running() ? "true" : "false", ptz::pan(), ptz::tilt(), settings::panPin(), settings::tiltPin(),
+        flashlight::running() ? "true" : "false", flashlight::on() ? "true" : "false",
+        int(camera::running() ? camera::frameSize() : settings::frameSize()),
+        camera::running() ? camera::jpegQuality() : settings::jpegQuality(),
+        settings::httpAuth() ? "true" : "false", unsigned(settings::rtspPort()),
+        settings::rtspPath().c_str(), iw, ih, XCAM_PIOENV, board::kName, ESP.getChipModel(),
+        unsigned(ESP.getFlashChipSize()), unsigned(flashChip), unsigned(ESP.getPsramSize()), __DATE__, __TIME__);
+    c.mode = Mode::kClosing;
+    if (b <= 0 || size_t(b) >= kStatusCapacity) {
+      static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+      c.out.append(e, sizeof(e) - 1);
+      return;
+    }
     n = snprintf(response, sizeof(response),
                  "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
-                 "Content-Length: %d\r\n\r\n%s",
-                 b, body);
-    c.mode = Mode::kClosing;
+                 "Content-Length: %d\r\n\r\n",
+                 b);
+    if (!c.out.append(response, size_t(n)) || !c.out.append(body, size_t(b))) c.out.clear();
+    return;
   } else if (isGet(c.rx, "/ptz/home")) {
     ptz::home();
     const int b = snprintf(response + 200, sizeof(response) - 200,
@@ -356,8 +347,8 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
   } else if (isGet(c.rx, "/flashlight")) {
     // GET /flashlight        -> {"running":bool,"on":bool}
     // GET /flashlight?on=0|1 -> sets the LED, same JSON reply
-    const char *on = strstr(c.rx, "on=");
-    if (on != nullptr) flashlight::set(atoi(on + 3) != 0);
+    char on[4];
+    if (httpquery::param(c.rx, "on", on, sizeof(on)) != nullptr) flashlight::set(atoi(on) != 0);
     const int b = snprintf(response + 200, sizeof(response) - 200,
                            "{\"running\":%s,\"on\":%s}\n",
                            flashlight::running() ? "true" : "false",
@@ -453,7 +444,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
   } else if (isGet(c.rx, "/logs")) {
     // Last ~24 KB of firmware log (ESP_LOG + Arduino log_* via wrap), plain text.
     char clv[8];
-    if (queryParam(c.rx, "clear", clv, sizeof(clv)) != nullptr && atoi(clv) != 0) {
+    if (httpquery::param(c.rx, "clear", clv, sizeof(clv)) != nullptr && atoi(clv) != 0) {
       logcap::clear();
       static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
                               "Connection: close\r\nContent-Length: 2\r\n\r\nok";
@@ -471,7 +462,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       // polling for the on-page console); X-Log-Pos carries the cursor.
       char sv[12];
       uint32_t pos = logcap::total();
-      const bool inc = queryParam(c.rx, "since", sv, sizeof(sv)) != nullptr;
+      const bool inc = httpquery::param(c.rx, "since", sv, sizeof(sv)) != nullptr;
       const size_t bl = inc
           ? logcap::dumpSince(reinterpret_cast<char *>(logBuf), 24 * 1024,
                               uint32_t(atoi(sv)), &pos)
@@ -553,8 +544,8 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     // GET /file?name=x.jpg        -> download
     // GET /file?name=x.jpg&del=1   -> delete
     char name[64] = "", delv[16] = "";
-    const char *np = queryParam(c.rx, "name", name, sizeof(name));
-    const char *dp = queryParam(c.rx, "del", delv, sizeof(delv));
+    const char *np = httpquery::param(c.rx, "name", name, sizeof(name));
+    const char *dp = httpquery::param(c.rx, "del", delv, sizeof(delv));
     const bool del = dp != nullptr && atoi(dp) != 0;
     const String sname = String(name);
     bool nameOk = np != nullptr && name[0] != '\0' && !strstr(name, "..") &&
@@ -601,6 +592,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
                                   name, unsigned(rd));
           c.out.append(response, size_t(hn));
           c.out.appendExternal(buf, rd);
+          c.ownedBody = buf;  // freed by close(), once flushed
           c.mode = Mode::kClosing;
           return;
         }
@@ -614,9 +606,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     // GET /settings?bri=&con=&sat=&shr=&fx=&awb=&awbg=&aec=&agc=&ael=&expo=&gain=&flip=
     //                                       -> image controls, applied live
     char val[80];
-    // Accept both ?export and ?export=1 (queryParam needs the '=' form).
-    if (queryParam(c.rx, "export", val, sizeof(val)) != nullptr ||
-        strstr(c.rx, "?export") != nullptr || strstr(c.rx, "&export") != nullptr) {
+    if (httpquery::has(c.rx, "export")) {  // ?export or ?export=1
       char body[1536];
       const size_t bl = settings::exportJson(body, sizeof(body));
       n = snprintf(response, sizeof(response),
@@ -631,15 +621,15 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     }
     bool ok = true;
     const char *p;
-    if ((p = queryParam(c.rx, "framesize", val, sizeof(val))) != nullptr) ok = applyFrameSize(atoi(p));
-    if (ok && (p = queryParam(c.rx, "quality", val, sizeof(val))) != nullptr) ok = applyQuality(atoi(p));
-    if (ok && (p = queryParam(c.rx, "auth", val, sizeof(val))) != nullptr) {
+    if ((p = httpquery::param(c.rx, "framesize", val, sizeof(val))) != nullptr) ok = applyFrameSize(atoi(p));
+    if (ok && (p = httpquery::param(c.rx, "quality", val, sizeof(val))) != nullptr) ok = applyQuality(atoi(p));
+    if (ok && (p = httpquery::param(c.rx, "auth", val, sizeof(val))) != nullptr) {
       settings::setAuthHttp(atoi(p) != 0);
     }
-    if (ok && (p = queryParam(c.rx, "authhttp", val, sizeof(val))) != nullptr) {
+    if (ok && (p = httpquery::param(c.rx, "authhttp", val, sizeof(val))) != nullptr) {
       settings::setAuthHttp(atoi(p) != 0);
     }
-    if (ok && (p = queryParam(c.rx, "rtspport", val, sizeof(val))) != nullptr) {
+    if (ok && (p = httpquery::param(c.rx, "rtspport", val, sizeof(val))) != nullptr) {
       const int oldPort = settings::rtspPort();
       if (!settings::setRtspPort(atoi(p))) {
         ok = false;
@@ -649,16 +639,16 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
         ok = false;
       }
     }
-    if (ok && (p = queryParam(c.rx, "path", val, sizeof(val))) != nullptr) {
+    if (ok && (p = httpquery::param(c.rx, "path", val, sizeof(val))) != nullptr) {
       ok = settings::setRtspPath(String(p));
     }
-    if (ok && (p = queryParam(c.rx, "tcpbuf", val, sizeof(val))) != nullptr) {
+    if (ok && (p = httpquery::param(c.rx, "tcpbuf", val, sizeof(val))) != nullptr) {
       settings::setTcpExtra(atol(p));  // next video connections use it
     }
     if (ok) {
       char pv[16], tv[16];
-      const char *pp = queryParam(c.rx, "panpin", pv, sizeof(pv));
-      const char *tp = queryParam(c.rx, "tiltpin", tv, sizeof(tv));
+      const char *pp = httpquery::param(c.rx, "panpin", pv, sizeof(pv));
+      const char *tp = httpquery::param(c.rx, "tiltpin", tv, sizeof(tv));
       if (pp != nullptr || tp != nullptr) {
         const int pan = pp != nullptr ? atoi(pp) : settings::panPin();
         const int tilt = tp != nullptr ? atoi(tp) : settings::tiltPin();
@@ -666,7 +656,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
           ok = false;
         } else {
           ptz::end();
-          ptz::begin();  // re-attach LEDC on the new GPIOs and re-home
+          ptz::begin(false);  // re-attach LEDC on the new GPIOs and re-home
         }
       }
     }
@@ -677,7 +667,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       bool touched = false;
       auto pick = [&](const char *key, int dflt, int lo, int hi, int8_t *dst) {
         char b[24];
-        const char *v = queryParam(c.rx, key, b, sizeof(b));
+        const char *v = httpquery::param(c.rx, key, b, sizeof(b));
         if (v == nullptr) return;
         int x = atoi(v);
         *dst = int8_t(x < lo ? lo : (x > hi ? hi : x));
@@ -685,7 +675,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       };
       auto pickb = [&](const char *key, bool *dst) {
         char b[8];
-        const char *v = queryParam(c.rx, key, b, sizeof(b));
+        const char *v = httpquery::param(c.rx, key, b, sizeof(b));
         if (v == nullptr) return;
         *dst = atoi(v) != 0;
         touched = true;
@@ -698,15 +688,15 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       pick("ael", 0, -2, 2, &im.aeLevel);
       {
         char b[16];
-        if (const char *v = queryParam(c.rx, "expo", b, sizeof(b))) {
+        if (const char *v = httpquery::param(c.rx, "expo", b, sizeof(b))) {
           im.exposure = uint16_t(atoi(v) < 0 ? 0 : atoi(v));
           touched = true;
         }
-        if (const char *v = queryParam(c.rx, "gain", b, sizeof(b))) {
+        if (const char *v = httpquery::param(c.rx, "gain", b, sizeof(b))) {
           im.gain = uint8_t(atoi(v) < 0 ? 0 : (atoi(v) > 255 ? 255 : atoi(v)));
           touched = true;
         }
-        if (const char *v = queryParam(c.rx, "flip", b, sizeof(b))) {
+        if (const char *v = httpquery::param(c.rx, "flip", b, sizeof(b))) {
           const int f = atoi(v) & 3;
           im.flipV = f & 1;
           im.flipH = f & 2;
@@ -722,19 +712,19 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
         if (!camera::applyImage()) ok = false;
       }
     }
-    if (ok && queryParam(c.rx, "imgreset", val, sizeof(val)) != nullptr) {
+    if (ok && httpquery::param(c.rx, "imgreset", val, sizeof(val)) != nullptr) {
       settings::resetImageCtl();
       camera::applyImage();
     }
-    if (ok && queryParam(c.rx, "authreset", val, sizeof(val)) != nullptr) {
+    if (ok && httpquery::param(c.rx, "authreset", val, sizeof(val)) != nullptr) {
       settings::resetAuth();
     }
-    if (ok && queryParam(c.rx, "factory", val, sizeof(val)) != nullptr) {
+    if (ok && httpquery::param(c.rx, "factory", val, sizeof(val)) != nullptr) {
       settings::factoryReset();
       ptz::end();
-      ptz::begin();
+      ptz::begin(false);
     }
-    if (ok && queryParam(c.rx, "reboot", val, sizeof(val)) != nullptr) {
+    if (ok && httpquery::param(c.rx, "reboot", val, sizeof(val)) != nullptr) {
       const char ack[] = "{\"rebooting\":true}";
       n = snprintf(response, sizeof(response),
                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
@@ -749,8 +739,8 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     if (ok) {
       // user and pass are applied together when either is present
       char u[40], pw[64];
-      const char *us = queryParam(c.rx, "user", u, sizeof(u));
-      const char *ps = queryParam(c.rx, "pass", pw, sizeof(pw));
+      const char *us = httpquery::param(c.rx, "user", u, sizeof(u));
+      const char *ps = httpquery::param(c.rx, "pass", pw, sizeof(pw));
       if (us != nullptr || ps != nullptr) {
         settings::setCredentials(us != nullptr ? String(us) : settings::rtspUser(),
                                  ps != nullptr ? String(ps) : settings::rtspPass());
@@ -874,7 +864,7 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
         camera::setQuality(settings::jpegQuality());
         camera::applyImage();
         ptz::end();
-        ptz::begin();
+        ptz::begin(false);
         if (rtspRebind_) rtspRebind_();
       }
       char body[1536];

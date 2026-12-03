@@ -56,6 +56,7 @@ bool FrameHub::store(FrameSlot &slot, const uint8_t *data, size_t length, uint64
 void FrameHub::poll(uint64_t nowUs, bool demand) {
   if (!demand || !camera::running()) {
     waitingSinceUs_ = 0;
+    latest_ = nullptr;  // it ages unseen: the next viewer gets a fresh capture
     return;
   }
   if (nowUs < nextCaptureUs_) return;

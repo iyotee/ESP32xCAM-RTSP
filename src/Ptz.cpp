@@ -93,14 +93,14 @@ void detach() {
 
 }  // namespace
 
-bool begin() {
+bool begin(bool settle) {
   if (gRunning) return true;
   attach();
   if (!gPanAttached && !gTiltAttached) return false;
   gVelPan = gVelTilt = 0.0f;
   gLastPollMs = millis();
   home();
-  delay(300);  // let the servos reach home before streaming starts
+  if (settle) delay(300);  // let the servos reach home before streaming starts
   gRunning = true;
   return true;
 }

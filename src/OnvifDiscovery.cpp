@@ -9,10 +9,13 @@
 #include <lwip/sockets.h>
 
 #include "config.h"
+#include "mem_caps.h"
 
 namespace onvifdiscovery {
 namespace {
 
+constexpr size_t kProbeCapacity = 3072;
+constexpr size_t kReplyCapacity = 2048;
 constexpr uint16_t kPort = 3702;
 constexpr uint32_t kMulticastAddr = 0xEFFFFFFA;  // 239.255.255.250, network order
 
@@ -41,8 +44,10 @@ void sendProbeMatch(const sockaddr_in &to, const char *probeMsgId) {
   char msgId[64];
   snprintf(msgId, sizeof(msgId), "uuid:esp32cam-%s-%lu", gMacSuffix, (unsigned long)millis());
 
-  char resp[2048];
-  const int n = snprintf(resp, sizeof(resp),
+  static char *resp = nullptr;  // too big for the 8 KB loop stack
+  if (resp == nullptr) resp = static_cast<char *>(memcaps::malloc(kReplyCapacity));
+  if (resp == nullptr) return;
+  const int n = snprintf(resp, kReplyCapacity,
       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
       "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" "
       "xmlns:a=\"http://www.w3.org/2005/08/addressing\" "
@@ -63,7 +68,7 @@ void sendProbeMatch(const sockaddr_in &to, const char *probeMsgId) {
       "<d:MetadataVersion>1</d:MetadataVersion>"
       "</d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>",
       msgId, probeMsgId[0] ? probeMsgId : "uuid:unknown", urn, ip);
-  if (n <= 0) return;
+  if (n <= 0 || size_t(n) >= kReplyCapacity) return;
   sendto(gFd, resp, size_t(n), 0, reinterpret_cast<const sockaddr *>(&to), sizeof(to));
 }
 
@@ -105,11 +110,13 @@ bool begin() {
 
 void poll() {
   if (gFd < 0) return;
+  static char *buf = nullptr;  // too big for the 8 KB loop stack
+  if (buf == nullptr) buf = static_cast<char *>(memcaps::malloc(kProbeCapacity));
+  if (buf == nullptr) return;
   for (int i = 0; i < 4; ++i) {  // bounded drain per loop iteration
-    char buf[3072];
     sockaddr_in from = {};
     socklen_t flen = sizeof(from);
-    const ssize_t n = recvfrom(gFd, buf, sizeof(buf) - 1, 0,
+    const ssize_t n = recvfrom(gFd, buf, kProbeCapacity - 1, 0,
                                reinterpret_cast<sockaddr *>(&from), &flen);
     if (n <= 0) return;
     buf[n] = '\0';

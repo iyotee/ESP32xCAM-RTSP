@@ -9,7 +9,8 @@
 namespace ptz {
 
 // Attaches the PWM channels and moves both servos to the home position.
-bool begin();
+// `settle` waits for them to arrive: boot only, it would stall live streams.
+bool begin(bool settle = true);
 // Detaches the PWM channels (used when the GPIOs are reconfigured at runtime).
 void end();
 bool running();
