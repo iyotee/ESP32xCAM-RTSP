@@ -146,7 +146,7 @@ size_t settingsJson(char *out, size_t cap) {
                    "{\"frameSize\":%d,\"frameSizeName\":\"%s\",\"quality\":%d,\"auth\":%s,"
                    "\"authHttp\":%s,\"authRtsp\":false,"
                    "\"user\":\"%s\",\"rtspPort\":%u,\"rtspPath\":\"%s\","
-                   "\"panPin\":%d,\"tiltPin\":%d,"
+                   "\"panPin\":%d,\"tiltPin\":%d,\"tcpbuf\":%u,"
                    "\"ctl\":{\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
                    "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,\"awb\":%s,\"awbGain\":%s,"
                    "\"aec\":%s,\"agc\":%s,\"aeLevel\":%d,\"exposure\":%u,\"gain\":%u},"
@@ -159,7 +159,7 @@ size_t settingsJson(char *out, size_t cap) {
                    settings::httpAuth() ? "true" : "false",
                    settings::rtspUser().c_str(),
                    unsigned(settings::rtspPort()), settings::rtspPath().c_str(),
-                   settings::panPin(), settings::tiltPin(),
+                   settings::panPin(), settings::tiltPin(), unsigned(settings::tcpExtra()),
                    im.flipV ? "true" : "false", im.flipH ? "true" : "false",
                    int(im.brightness), int(im.contrast), int(im.saturation),
                    int(im.sharpness), int(im.effect),
@@ -220,6 +220,7 @@ void HttpMjpegServer::close(Client &c, const char *why) {
   c.out.clear();  // first: it may point into the frame slot
   c.frame.reset();
   c.sock.reset();
+  c.boost.release();
   c.mode = Mode::kRequest;
   c.rxLen = 0;
   memcaps::free(c.onvifBody);
@@ -651,6 +652,9 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     if (ok && (p = queryParam(c.rx, "path", val, sizeof(val))) != nullptr) {
       ok = settings::setRtspPath(String(p));
     }
+    if (ok && (p = queryParam(c.rx, "tcpbuf", val, sizeof(val))) != nullptr) {
+      settings::setTcpExtra(atol(p));  // next video connections use it
+    }
     if (ok) {
       char pv[16], tv[16];
       const char *pp = queryParam(c.rx, "panpin", pv, sizeof(pv));
@@ -774,6 +778,7 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
                  "Cache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n",
                  kBoundary);
     c.mode = Mode::kStream;
+    c.boost.grow(c.sock, settings::tcpExtra());
   } else if (isGet(c.rx, "/jpg")) {
     c.mode = Mode::kSnapshot;  // headers go out with the frame (Content-Length)
     return;

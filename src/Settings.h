@@ -22,6 +22,11 @@ bool httpAuth();               // HTTP Basic protection for the web page / MJPEG
 const String &rtspUser();
 const String &rtspPass();
 
+// Extra TCP send buffer per video connection, in bytes (0 = off). Applies to
+// connections opened after the change.
+uint16_t tcpExtra();
+void setTcpExtra(long bytes);  // clamped by tcpbudget::clampExtra, persisted
+
 // PTZ servo GPIOs: -1 disables that axis. Defaults come from the board profile.
 int panPin();
 int tiltPin();

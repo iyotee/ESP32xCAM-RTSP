@@ -10,6 +10,7 @@
 #include "RtspParser.h"
 #include "net/Outbox.h"
 #include "net/Socket.h"
+#include "net/TcpTuning.h"
 
 // Resources shared by all sessions, owned by RtspServer.
 struct RtspShared {
@@ -38,6 +39,8 @@ class RtspSession {
   static constexpr size_t kTxCapacity = 8 * 1024;
   static constexpr size_t kMaxResponse = 1024;
   static constexpr size_t kMaxPacket = rtpjpeg::kRtpHeaderSize + 1400;
+  // Interleaved video: outbox refills per poll while the socket keeps accepting.
+  static constexpr size_t kMaxFillsPerPoll = 4;
   static constexpr uint32_t kSenderReportIntervalMs = 5000;
 
   void receive(uint32_t nowMs);
@@ -61,6 +64,7 @@ class RtspSession {
   void localIp(char *out, size_t size) const;
 
   net::Socket sock_;
+  net::SendBoost boost_;
   sockaddr_in peer_ = {};
   char rx_[kRxCapacity];
   size_t rxLen_ = 0;

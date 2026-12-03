@@ -22,6 +22,7 @@ int svLen(std::string_view v, size_t max) { return int(v.size() < max ? v.size()
 }  // namespace
 
 void RtspSession::open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs) {
+  boost_.release();
   sock_ = static_cast<net::Socket &&>(sock);
   peer_ = peer;
   rxLen_ = 0;
@@ -44,6 +45,7 @@ void RtspSession::close(const char *reason) {
   net::formatIp(peer_.sin_addr.s_addr, ip, sizeof(ip));
   log_i("RTSP client %s closed: %s (%u RTP packets sent)", ip, reason, unsigned(packetCount_));
   sock_.reset();
+  boost_.release();
   dropFrame();
   out_.clear();
   state_ = State::kInit;
@@ -60,26 +62,29 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
   if (!active()) return;
   processRequests(nowMs, nowUs, shared);
   if (!active()) return;
-  if (playing() && !closeAfterFlush_) {
-    stream(nowMs, nowUs, hub, shared);
-    if (!active()) return;
-  }
-  // Interleaved (TCP) sessions carry the video in this outbox: tolerate long
-  // backpressure like the MJPEG server does, or a crowded WiFi link kills the
-  // stream outright. Control-only traffic still uses the tight timeout.
-  const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
-  switch (out_.flush(sock_, nowMs, stallMs)) {
-    case net::FlushResult::kFailed:
+  // The outbox holds only a few packets: as long as the socket takes all of it,
+  // refill and send again instead of waiting for the next loop turn.
+  for (size_t pass = 1;; ++pass) {
+    if (playing() && !closeAfterFlush_) {
+      stream(nowMs, nowUs, hub, shared);
+      if (!active()) return;
+    }
+    const bool queued = !out_.empty();
+    // Interleaved (TCP) sessions carry the video in this outbox: tolerate long
+    // backpressure like the MJPEG server does, or a crowded WiFi link kills the
+    // stream outright. Control-only traffic still uses the tight timeout.
+    const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
+    const net::FlushResult result = out_.flush(sock_, nowMs, stallMs);
+    if (result == net::FlushResult::kFailed) {
       close("send failed or stalled");
       return;
-    case net::FlushResult::kDone:
-      if (closeAfterFlush_) {
-        close("teardown");
-        return;
-      }
-      break;
-    case net::FlushResult::kPending:
-      break;
+    }
+    if (result == net::FlushResult::kDone && closeAfterFlush_) {
+      close("teardown");
+      return;
+    }
+    const bool interleavedVideo = playing() && transport_.tcp;
+    if (result != net::FlushResult::kDone || !queued || !interleavedVideo || pass >= kMaxFillsPerPoll) break;
   }
   // A TCP session that is playing is supervised by the send stall detection;
   // every other state relies on client traffic (requests, RTCP receiver reports).
@@ -320,6 +325,7 @@ void RtspSession::handlePlay(const rtsp::Message &m, uint64_t nowUs) {
     state_ = State::kPlaying;
     lastSequence_ = 0;  // start with the newest frame
     lastSenderReportMs_ = 0;
+    if (transport_.tcp) boost_.grow(sock_, settings::tcpExtra());
   }
 }
 

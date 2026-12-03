@@ -12,6 +12,7 @@
 #include "config.h"
 #include "net/Outbox.h"
 #include "net/Socket.h"
+#include "net/TcpTuning.h"
 
 class HttpMjpegServer {
  public:
@@ -27,6 +28,8 @@ class HttpMjpegServer {
 
   struct Client {
     net::Socket sock;
+    net::SendBoost boost;  // /mjpeg connections only
+    uint8_t *ownedBody = nullptr;  // heap response body, freed on close
     Mode mode = Mode::kRequest;
     char rx[512];
     size_t rxLen = 0;

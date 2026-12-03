@@ -39,12 +39,19 @@ constexpr uint32_t kFramePeriodUs = 1000000UL / kTargetFps;
 // ---- RTSP -------------------------------------------------------------------
 constexpr uint16_t kRtspPort = 8554;
 constexpr const char *kRtspPath = "live/ch00_0";  // rtsp://<ip>:8554/live/ch00_0
+// URL of older firmware releases, still accepted so recorders keep working.
+constexpr const char *kLegacyRtspPath = "stream=0";
 // lwIP allows 16 sockets: 3 listeners + 2 UDP + 2 HTTP + 1 OTA client + 4 = 12.
 constexpr size_t kMaxRtspSessions = 4;
 constexpr uint32_t kRtspSessionTimeoutS = 60;  // advertised in "Session: ...;timeout="
 constexpr uint16_t kRtpServerPort = 6970;      // even; RTCP uses kRtpServerPort + 1
 // RTP payload budget per packet (fits a 1500-byte MTU with IP/UDP/RTP headers).
 constexpr size_t kRtpMaxPayload = 1400;
+
+// ---- TCP video sockets --------------------------------------------------------
+// Extra send-buffer bytes granted to each video connection (0 = lwIP default of
+// 5744 B only). Runtime override: /settings?tcpbuf=N. See net/TcpTuning.h.
+constexpr uint16_t kTcpExtraSndBuf = 0;
 
 // ---- Stream protection --------------------------------------------------------
 // RTSP is served without authentication; the web UI/API can require HTTP Basic

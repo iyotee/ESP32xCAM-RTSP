@@ -4,6 +4,7 @@
 #include <esp32-hal-log.h>
 #include <string_view>
 
+#include "TcpBudget.h"
 #include "board_pins.h"
 #include "config.h"
 #include "mem_caps.h"
@@ -19,6 +20,7 @@ uint16_t gRtspPort = cfg::kRtspPort;
 String gRtspPath = cfg::kRtspPath;
 int gPanPin = cfg::kPanServoPin;
 int gTiltPin = cfg::kTiltServoPin;
+uint16_t gTcpExtra = cfg::kTcpExtraSndBuf;
 bool gAuthHttp = false;
 String gUser = "admin";
 String gPass;
@@ -38,6 +40,7 @@ void save() {
   prefs.putUChar("jq", uint8_t(gJpegQuality));
   prefs.putUShort("rport", gRtspPort);
   prefs.putString("path", gRtspPath);
+  prefs.putUShort("tcpbuf", gTcpExtra);
   prefs.putChar("ppan", int8_t(gPanPin));
   prefs.putChar("ptilt", int8_t(gTiltPin));
   prefs.putBool("auth", gAuthHttp);
@@ -88,6 +91,7 @@ bool begin() {
   gRtspPort = rp > 0 && rp <= 65535 ? uint16_t(rp) : cfg::kRtspPort;
   gRtspPath = loadString("path", cfg::kRtspPath);
   if (gRtspPath.length() == 0 || gRtspPath.length() > kMaxPathLen) gRtspPath = cfg::kRtspPath;
+  gTcpExtra = tcpbudget::clampExtra(prefs.getUShort("tcpbuf", cfg::kTcpExtraSndBuf));
   const int pan = prefs.getChar("ppan", int8_t(cfg::kPanServoPin));
   const int tilt = prefs.getChar("ptilt", int8_t(cfg::kTiltServoPin));
   if (pan >= -1 && pan <= 48 && !pinOwnedByBoard(pan)) gPanPin = pan;
@@ -126,6 +130,11 @@ const String &rtspPath() { return gRtspPath; }
 bool httpAuth() { return gAuthHttp; }
 const String &rtspUser() { return gUser; }
 const String &rtspPass() { return gPass; }
+uint16_t tcpExtra() { return gTcpExtra; }
+void setTcpExtra(long bytes) {
+  gTcpExtra = tcpbudget::clampExtra(bytes);
+  save();
+}
 int panPin() { return gPanPin; }
 int tiltPin() { return gTiltPin; }
 const ImageCtl &imageCtl() { return gImage; }
@@ -222,6 +231,7 @@ void factoryReset() {
   gRtspPath = cfg::kRtspPath;
   gPanPin = cfg::kPanServoPin;
   gTiltPin = cfg::kTiltServoPin;
+  gTcpExtra = cfg::kTcpExtraSndBuf;
   gAuthHttp = false;
   gUser = "admin";
   gPass = "";
@@ -251,7 +261,7 @@ size_t exportJson(char *out, size_t cap) {
   return size_t(snprintf(out, cap,
                           "{\"frameSize\":%d,\"quality\":%d,\"rtspPort\":%u,\"rtspPath\":\"%s\","
                           "\"auth\":%s,\"authHttp\":%s,\"authRtsp\":false,\"user\":\"%s\",\"pass\":\"%s\","
-                          "\"panPin\":%d,\"tiltPin\":%d,"
+                          "\"panPin\":%d,\"tiltPin\":%d,\"tcpbuf\":%u,"
                           "\"flipV\":%s,\"flipH\":%s,\"brightness\":%d,\"contrast\":%d,"
                           "\"saturation\":%d,\"sharpness\":%d,\"effect\":%d,"
                           "\"awb\":%s,\"awbGain\":%s,\"aec\":%s,\"agc\":%s,"
@@ -260,7 +270,7 @@ size_t exportJson(char *out, size_t cap) {
                           gAuthHttp ? "true" : "false",
                           gAuthHttp ? "true" : "false",
                           gUser.c_str(), gPass.c_str(),
-                          gPanPin, gTiltPin, im.flipV ? "true" : "false",
+                          gPanPin, gTiltPin, unsigned(gTcpExtra), im.flipV ? "true" : "false",
                           im.flipH ? "true" : "false", int(im.brightness), int(im.contrast),
                           int(im.saturation), int(im.sharpness), int(im.effect),
                           im.awb ? "true" : "false", im.awbGain ? "true" : "false",
@@ -349,6 +359,7 @@ bool importJson(const char *js, size_t len) {
     setServoPins(int(jsonInt(js, len, "panPin", gPanPin)),
                  int(jsonInt(js, len, "tiltPin", gTiltPin)));
   }
+  if (jsonHas(js, len, "tcpbuf")) setTcpExtra(jsonInt(js, len, "tcpbuf", gTcpExtra));
   // RTSP has no authentication anymore; "auth"/"authHttp" both map to the
   // HTTP Basic flag. "authRtsp" in old backups is ignored.
   if (jsonHas(js, len, "authHttp")) {
