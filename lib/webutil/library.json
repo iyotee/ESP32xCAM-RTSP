@@ -1,0 +1,7 @@
+{
+  "name": "webutil",
+  "version": "1.0.0",
+  "description": "HTTP query parsing and TCP send-buffer budget rules (platform independent)",
+  "frameworks": "*",
+  "platforms": "*"
+}
