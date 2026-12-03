@@ -20,6 +20,11 @@
 
 namespace net {
 
+// Resets a TCP connection whose peer stopped cooperating. A graceful close
+// keeps the unsent data queued in RAM while lwIP retries for many minutes.
+// Call just before closing the socket.
+void abortConnection(const Socket &s);
+
 class SendBoost {
  public:
   SendBoost() = default;

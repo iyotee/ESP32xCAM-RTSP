@@ -68,6 +68,19 @@ size_t stockRoom(int fd, uint16_t extra) {
 
 }  // namespace
 
+void abortConnection(const Socket &s) {
+  if (!s.valid()) return;
+  LOCK_TCPIP_CORE();
+  struct lwip_sock *entry = lwip_socket_dbg_get_socket(s.fd());
+  if (entry != nullptr && entry->conn != nullptr && NETCONNTYPE_GROUP(netconn_type(entry->conn)) == NETCONN_TCP) {
+    struct tcp_pcb *pcb = entry->conn->pcb.tcp;
+    // Frees the queued data and sends RST; netconn's error callback detaches
+    // the pcb, so the following close() only releases the socket.
+    if (pcb != nullptr && pcb->state != LISTEN) tcp_abort(pcb);
+  }
+  UNLOCK_TCPIP_CORE();
+}
+
 bool SendBoost::grow(const Socket &s, uint16_t extra) {
   if (!counted_) {
     counted_ = true;

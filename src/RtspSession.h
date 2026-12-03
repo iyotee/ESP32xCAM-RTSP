@@ -25,7 +25,8 @@ class RtspSession {
   bool playing() const { return active() && state_ == State::kPlaying; }
 
   void open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs);
-  void close(const char *reason);
+  // `lost`: the peer stopped cooperating, drop its queued data at once.
+  void close(const char *reason, bool lost = false);
   // Reads requests, sends RTP and RTCP. Closes itself on error or timeout.
   void poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const RtspShared &shared);
   // RTCP from a UDP client (keeps the session alive).

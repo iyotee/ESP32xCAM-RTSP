@@ -45,11 +45,12 @@ void RtspSession::open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs
   log_i("RTSP client %s:%u connected", ip, ntohs(peer_.sin_port));
 }
 
-void RtspSession::close(const char *reason) {
+void RtspSession::close(const char *reason, bool lost) {
   if (!sock_.valid()) return;
   char ip[16];
   net::formatIp(peer_.sin_addr.s_addr, ip, sizeof(ip));
   log_i("RTSP client %s closed: %s (%u RTP packets sent)", ip, reason, unsigned(packetCount_));
+  if (lost) net::abortConnection(sock_);
   sock_.reset();
   boost_.release();
   dropFrame();
@@ -82,7 +83,7 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
     const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
     const net::FlushResult result = out_.flush(sock_, nowMs, stallMs, boost_.allowance(sock_));
     if (result == net::FlushResult::kFailed) {
-      close("send failed or stalled");
+      close("send failed or stalled", true);
       return;
     }
     if (result == net::FlushResult::kDone && closeAfterFlush_) {
@@ -95,7 +96,7 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
   // A TCP session that is playing is supervised by the send stall detection;
   // every other state relies on client traffic (requests, RTCP receiver reports).
   const bool supervisedBySend = playing() && transport_.tcp;
-  if (!supervisedBySend && nowMs - lastActivityMs_ > cfg::kClientIdleTimeoutMs) close("idle timeout");
+  if (!supervisedBySend && nowMs - lastActivityMs_ > cfg::kClientIdleTimeoutMs) close("idle timeout", true);
 }
 
 void RtspSession::receive(uint32_t nowMs) {
@@ -107,7 +108,7 @@ void RtspSession::receive(uint32_t nowMs) {
     const net::IoResult r = net::recvSome(sock_, dst, room);
     if (r.status == net::IoStatus::kWouldBlock) return;
     if (r.status != net::IoStatus::kOk) {
-      close(r.status == net::IoStatus::kClosed ? "peer closed" : "receive error");
+      close(r.status == net::IoStatus::kClosed ? "peer closed" : "receive error", true);
       return;
     }
     lastActivityMs_ = nowMs;

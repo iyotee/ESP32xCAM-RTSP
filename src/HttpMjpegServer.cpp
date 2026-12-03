@@ -195,6 +195,7 @@ bool HttpMjpegServer::wantsFrames() const {
 void HttpMjpegServer::close(Client &c, const char *why) {
   if (why != nullptr && (c.mode == Mode::kStream || c.mode == Mode::kSnapshot)) {
     log_w("video client dropped: %s", why);
+    net::abortConnection(c.sock);  // do not keep its video queued
   }
   c.out.clear();  // first: it may point into the frame slot
   c.frame.reset();
