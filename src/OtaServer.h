@@ -1,6 +1,10 @@
 // Firmware update over HTTP (port 3232), protected by HTTP Basic auth.
 //
 //   curl -u admin:<password> -F firmware=@firmware.bin http://<ip>:3232/upload
+//   curl -u admin:<password> -X POST http://<ip>:3232/rollback
+//
+// /rollback boots the image of the other app slot (the one replaced by the
+// last update).
 //
 // Same endpoint as the previous firmware, so tooling keeps working.
 #pragma once
@@ -23,6 +27,7 @@ class OtaServer {
   void handleRoot();
   void handleUploadChunk();
   void handleUploadDone();
+  void handleRollback();
 
   WebServer server_;
   std::function<void()> stopStreaming_;

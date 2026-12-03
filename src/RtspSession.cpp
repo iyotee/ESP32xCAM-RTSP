@@ -8,6 +8,7 @@
 #include "Auth.h"
 #include "Rtcp.h"
 #include "Settings.h"
+#include "WifiLink.h"
 #include "config.h"
 
 namespace {
@@ -18,6 +19,11 @@ constexpr size_t kMaxSdp = 512;
 constexpr size_t kMaxRtspPacketsPerPoll = 6;  // fairness between sessions (UDP)
 
 int svLen(std::string_view v, size_t max) { return int(v.size() < max ? v.size() : max); }
+
+// The configured stream path, or the URL of older firmware releases.
+rtsp::UriTarget classify(std::string_view uri) {
+  return rtsp::classifyUriWithAlias(uri, settings::rtspPath().c_str(), cfg::kLegacyRtspPath, kTrack);
+}
 
 }  // namespace
 
@@ -223,7 +229,7 @@ void RtspSession::handle(const rtsp::Message &m, uint64_t nowUs, const RtspShare
 
 
 void RtspSession::handleDescribe(const rtsp::Message &m) {
-  if (rtsp::classifyUri(m.uri, settings::rtspPath().c_str(), kTrack) != rtsp::UriTarget::kStream) {
+  if (classify(m.uri) != rtsp::UriTarget::kStream) {
     respond(m, 404, "Not Found");
     return;
   }
@@ -257,7 +263,7 @@ void RtspSession::handleDescribe(const rtsp::Message &m) {
 }
 
 void RtspSession::handleSetup(const rtsp::Message &m, const RtspShared &shared) {
-  if (rtsp::classifyUri(m.uri, settings::rtspPath().c_str(), kTrack) == rtsp::UriTarget::kNone) {
+  if (classify(m.uri) == rtsp::UriTarget::kNone) {
     respond(m, 404, "Not Found");
     return;
   }
@@ -410,7 +416,7 @@ void RtspSession::sendSenderReport(uint32_t nowMs, uint64_t nowUs, const RtspSha
   char cname[40];
   char ip[16];
   localIp(ip, sizeof(ip));
-  snprintf(cname, sizeof(cname), "%s@%s", cfg::kHostname, ip);
+  snprintf(cname, sizeof(cname), "%s@%s", wifilink::hostname(), ip);
 
   if (transport_.tcp) {
     uint8_t *p = out_.reserve(4 + rtpjpeg::kMaxRtcpSize);

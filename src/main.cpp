@@ -80,10 +80,10 @@ void setup() {
     // Wall clock for snapshot timestamps and log correlation.
     configTime(0, 0, "pool.ntp.org", "time.google.com");
     // mDNS: reach the camera as <hostname>.local on the LAN.
-    if (MDNS.begin(cfg::kHostname)) {
+    if (MDNS.begin(wifilink::hostname())) {
       MDNS.addService("http", "tcp", cfg::kHttpPort);
       MDNS.addService("rtsp", "tcp", settings::rtspPort());
-      log_i("mDNS: http://%s.local/  rtsp://%s.local:%u/%s", cfg::kHostname, cfg::kHostname,
+      log_i("mDNS: http://%s.local/  rtsp://%s.local:%u/%s", wifilink::hostname(), wifilink::hostname(),
             unsigned(settings::rtspPort()), settings::rtspPath().c_str());
     }
   }

@@ -8,6 +8,9 @@
 namespace wifilink {
 
 void begin();
+// "esp32xcam-xxxx" (end of the station MAC): used for DHCP, mDNS and RTCP so
+// that several cameras on one LAN stay distinct.
+const char *hostname();
 bool connected();
 // Blocks up to `timeoutMs` for the first IP address.
 bool waitConnected(uint32_t timeoutMs);

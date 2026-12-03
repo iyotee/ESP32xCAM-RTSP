@@ -1,6 +1,7 @@
 #include "WifiLink.h"
 
 #include <WiFi.h>
+#include <esp_mac.h>
 
 #include "config.h"
 
@@ -30,10 +31,20 @@ void onEvent(arduino_event_id_t event, arduino_event_info_t info) {
 
 }  // namespace
 
+const char *hostname() {
+  static char name[24] = "";
+  if (name[0] == '\0') {
+    uint8_t mac[6] = {};
+    esp_read_mac(mac, ESP_MAC_WIFI_STA);
+    snprintf(name, sizeof(name), "%s-%02x%02x", cfg::kHostname, mac[4], mac[5]);
+  }
+  return name;
+}
+
 void begin() {
   WiFi.persistent(false);  // do not rewrite credentials to flash on every boot
+  WiFi.setHostname(hostname());  // before mode(): that is when DHCP learns it
   WiFi.mode(WIFI_STA);
-  WiFi.setHostname(cfg::kHostname);
   WiFi.onEvent(onEvent);
   WiFi.setAutoReconnect(true);
   WiFi.setTxPower(WIFI_POWER_19_5dBm);  // max: the PCB antenna is the weak link

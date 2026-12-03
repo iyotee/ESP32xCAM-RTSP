@@ -21,6 +21,7 @@
 #include "Onvif.h"
 #include "Ptz.h"
 #include "Settings.h"
+#include "WifiLink.h"
 #include "mem_caps.h"
 #include "webpage.h"
 
@@ -271,7 +272,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         "\"mem\":{\"heap\":%u,\"minHeap\":%u,\"maxBlock\":%u,\"psram\":%u},"
         "\"net\":{\"rssi\":%d,\"channel\":%d,\"txPower\":%d,\"rtspSessions\":%u,"
         "\"tcpbuf\":%u,\"enlargedSockets\":%u},"
-        "\"sys\":{\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
+        "\"sys\":{\"host\":\"%s\",\"uptimeS\":%lu,\"ip\":\"%s\",\"mac\":\"%s\",\"resetReason\":%d},"
         "\"ptz\":{\"running\":%s,\"pan\":%d,\"tilt\":%d,"
         "\"panPin\":%d,\"tiltPin\":%d},"
         "\"flash\":{\"running\":%s,\"on\":%s},"
@@ -289,7 +290,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
         unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), WiFi.RSSI(), int(WiFi.channel()),
         int(WiFi.getTxPower()), unsigned(rtspSessions), unsigned(settings::tcpExtra()),
-        net::SendBoost::active(), static_cast<unsigned long>(millis() / 1000),
+        net::SendBoost::active(), wifilink::hostname(), static_cast<unsigned long>(millis() / 1000),
         WiFi.localIP().toString().c_str(), WiFi.macAddress().c_str(), int(esp_reset_reason()),
         ptz::running() ? "true" : "false", ptz::pan(), ptz::tilt(), settings::panPin(), settings::tiltPin(),
         flashlight::running() ? "true" : "false", flashlight::on() ? "true" : "false",

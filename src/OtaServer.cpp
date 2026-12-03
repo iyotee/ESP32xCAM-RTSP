@@ -54,6 +54,7 @@ void OtaServer::begin() {
   server_.on("/", HTTP_GET, [this] { handleRoot(); });
   server_.on(
       "/upload", HTTP_POST, [this] { handleUploadDone(); }, [this] { handleUploadChunk(); });
+  server_.on("/rollback", HTTP_POST, [this] { handleRollback(); });
   server_.onNotFound([this] { server_.send(404, "text/plain", "Not found"); });
   server_.begin();
   log_i("OTA server on port %u", unsigned(cfg::kOtaPort));
@@ -69,6 +70,27 @@ void OtaServer::handleRoot() {
     return;
   }
   server_.send(200, "text/html", kPage);
+}
+
+void OtaServer::handleRollback() {
+  if (!authorized()) {
+    server_.requestAuthentication(BASIC_AUTH, kRealm);
+    return;
+  }
+  // With two app slots, the "next update" slot holds the previous image.
+  const esp_partition_t *previous = esp_ota_get_next_update_partition(nullptr);
+  esp_app_desc_t desc;
+  if (previous == nullptr || esp_ota_get_partition_description(previous, &desc) != ESP_OK ||
+      esp_ota_set_boot_partition(previous) != ESP_OK) {  // also verifies the image
+    log_w("rollback refused: no bootable previous image");
+    server_.send(409, "text/plain", "No bootable previous image\n");
+    return;
+  }
+  log_w("rolling back to the image in %s, rebooting", previous->label);
+  server_.send(200, "text/plain", "Rolling back, rebooting\n");
+  server_.client().flush();
+  delay(500);
+  ESP.restart();
 }
 
 void OtaServer::handleUploadChunk() {
