@@ -63,11 +63,12 @@ static void test_tcp_extra_is_off_or_within_limits() {
 }
 
 static void test_tcp_growth_respects_socket_count_and_heap() {
-  TEST_ASSERT_TRUE(tcpbudget::mayGrow(17232, 0, 90 * 1024));
-  TEST_ASSERT_TRUE(tcpbudget::mayGrow(17232, 1, 64 * 1024));
-  TEST_ASSERT_FALSE(tcpbudget::mayGrow(0, 0, 90 * 1024));
-  TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 2, 90 * 1024));
-  TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 0, 64 * 1024 - 1));
+  TEST_ASSERT_TRUE(tcpbudget::mayGrow(17232, 0, 1, 90 * 1024));
+  TEST_ASSERT_TRUE(tcpbudget::mayGrow(17232, 1, 2, 64 * 1024));
+  TEST_ASSERT_FALSE(tcpbudget::mayGrow(0, 0, 2, 90 * 1024));
+  TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 1, 1, 90 * 1024));
+  TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 2, 2, 90 * 1024));
+  TEST_ASSERT_FALSE(tcpbudget::mayGrow(17232, 0, 2, 64 * 1024 - 1));
 }
 
 static void test_send_allowance_spends_only_heap_above_the_floor() {
@@ -82,10 +83,18 @@ static void test_send_allowance_never_goes_below_the_stock_window() {
   TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 4096, 5744));
 }
 
+static void test_send_allowance_skips_dribbles_beyond_the_stock_window() {
+  // Less than a segment of headroom: a tiny send would cost a whole buffer.
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 0));
+  TEST_ASSERT_EQUAL_size_t(300, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 300));
+  TEST_ASSERT_EQUAL_size_t(tcpbudget::kMss, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2 * tcpbudget::kMss, 0));
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_send_allowance_spends_only_heap_above_the_floor);
   RUN_TEST(test_send_allowance_never_goes_below_the_stock_window);
+  RUN_TEST(test_send_allowance_skips_dribbles_beyond_the_stock_window);
   RUN_TEST(test_param_reads_a_value_from_the_request_line);
   RUN_TEST(test_param_decodes_percent_escapes_and_truncates);
   RUN_TEST(test_param_requires_the_whole_key);

@@ -9,12 +9,13 @@ uint16_t clampExtra(long requested) {
   return static_cast<uint16_t>(requested);
 }
 
-bool mayGrow(uint16_t extra, unsigned grownSockets, size_t freeInternalHeap) {
-  return extra != 0 && grownSockets < kMaxGrownSockets && freeInternalHeap >= kMinFreeInternalHeap;
+bool mayGrow(uint16_t extra, unsigned grownSockets, unsigned maxGrown, size_t freeInternalHeap) {
+  return extra != 0 && grownSockets < maxGrown && freeInternalHeap >= kMinFreeInternalHeap;
 }
 
 size_t sendAllowance(size_t freeInternalHeap, size_t stockRoom) {
-  const size_t heapRoom = freeInternalHeap > kHeapFloor ? (freeInternalHeap - kHeapFloor) / 2 : 0;
+  size_t heapRoom = freeInternalHeap > kHeapFloor ? (freeInternalHeap - kHeapFloor) / 2 : 0;
+  if (heapRoom < kMss) heapRoom = 0;  // a dribble would cost a whole segment buffer
   return heapRoom > stockRoom ? heapRoom : stockRoom;
 }
 

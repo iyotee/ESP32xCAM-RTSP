@@ -17,6 +17,12 @@ extern "C" {
 namespace net {
 namespace {
 
+#if CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP
+constexpr unsigned kMaxGrown = tcpbudget::kMaxGrownPsram;
+#else
+constexpr unsigned kMaxGrown = tcpbudget::kMaxGrownInternalRam;
+#endif
+
 unsigned gGrown = 0;
 
 // The established TCP pcb behind `fd`, or nullptr. Call with the core locked.
@@ -66,7 +72,7 @@ bool SendBoost::grow(const Socket &s, uint16_t extra) {
   if (!s.valid() || extra == 0) return false;
   // 8BIT: plain INTERNAL also counts IRAM, which lwIP cannot allocate from.
   const size_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!tcpbudget::mayGrow(extra, gGrown, freeHeap)) {
+  if (!tcpbudget::mayGrow(extra, gGrown, kMaxGrown, freeHeap)) {
     log_w("TCP send buffer left as is: %u enlarged socket(s), %u B of internal heap free", gGrown,
           unsigned(freeHeap));
     return false;
