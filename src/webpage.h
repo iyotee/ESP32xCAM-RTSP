@@ -27,7 +27,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     --bad: #f87171;
   }
   * { box-sizing: border-box; margin: 0; }
-  html, body { height: 100%; }
   body {
     font-family: ui-monospace, "Cascadia Mono", "JetBrains Mono", Menlo, monospace;
     background:
@@ -35,10 +34,16 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
       var(--bg);
     color: var(--tx);
     min-height: 100vh;
-    padding: 14px;
+    padding: 0 14px 14px;
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+  /* First screen = top bar + video: it owns the whole viewport, the control
+     cards scroll below it. */
+  .screen {
+    display: flex; flex-direction: column; gap: 12px; flex: none;
+    height: 100vh; height: 100dvh; min-height: 480px; padding-top: 14px;
   }
   ::selection { background: rgba(34, 211, 238, 0.3); }
 
@@ -73,11 +78,14 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   .layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-rows: minmax(0, 1fr);
     gap: 12px;
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 0;
   }
-  .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .layout > .panel { min-height: 0; }
+  .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
+  .side > .panel { flex: none; }  /* never squeeze the PTZ pad */
 
   .panel {
     background: var(--panel);
@@ -142,7 +150,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   .mini-btn.on { color: #04121a; background: var(--cy); border-color: var(--cy); }
 
   /* ---------- video ---------- */
-  .video-wrap { position: relative; flex: 1; min-height: 280px; background: #000; }
+  .video-wrap { position: relative; flex: 1 1 auto; min-height: 0; background: #000; overflow: hidden; }
   #video {
     position: absolute; inset: 0;
     width: 100%; height: 100%;
@@ -204,8 +212,12 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   .tel-row b { color: var(--tx); font-weight: 600; }
   #bars { display: flex; align-items: flex-end; gap: 3px; height: 16px; }
-  #bars span { width: 5px; background: var(--line); border-radius: 1px; transition: all .2s; }
-  #bars span.on { background: var(--ok); box-shadow: 0 0 6px rgba(74,222,128,0.5); }
+  #bars i { width: 5px; background: var(--line); border-radius: 1px; transition: all .2s; }
+  #bars i:nth-child(1) { height: 25%; }
+  #bars i:nth-child(2) { height: 50%; }
+  #bars i:nth-child(3) { height: 75%; }
+  #bars i:nth-child(4) { height: 100%; }
+  #bars i.on { background: var(--ok); box-shadow: 0 0 6px rgba(74,222,128,0.5); }
 
   /* ---------- bottom controls ---------- */
   .controls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
@@ -307,16 +319,19 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
 
   @media (max-width: 900px) {
-    .layout { grid-template-columns: 1fr; }
-    .video-wrap { min-height: 50vw; }
+    .screen { height: auto; min-height: 0; }
+    .layout { grid-template-columns: 1fr; grid-template-rows: auto; }
+    .video-wrap { flex: none; aspect-ratio: 4 / 3; }
+    .side { overflow: visible; }
     .pad { grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); }
   }
 </style>
 </head>
 <body>
 
+<div class="screen">
 <header class="topbar">
-  <div class="brand">ESP32xCAM<em>//</em>UPLINK<small>CAM-01</small></div>
+  <div class="brand">ESP32xCAM<em>//</em>UPLINK<small id="cam-id">CAM</small></div>
   <div class="badges">
     <span class="badge" id="b-cam">CAM <b>--</b></span>
     <span class="badge" id="b-wifi">WIFI <b>--</b></span>
@@ -370,6 +385,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
     </section>
   </aside>
 </main>
+</div>
 
 <section class="controls">
   <div class="panel">
@@ -390,8 +406,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         <span id="stream-url" style="color:var(--tx);font-size:10px;word-break:break-all">--</span>
       </div>
       <div class="fld" style="margin:6px 0 0">Flip / Miroir
-        <label style="font-size:11px;color:var(--dim)"><input type="checkbox" id="vflip"> Vertical</label>
-        <label style="font-size:11px;color:var(--dim);margin-left:10px"><input type="checkbox" id="hflip"> Horizontal</label>
+        <label style="font-size:11px;color:var(--tx-dim)"><input type="checkbox" id="vflip"> Vertical</label>
+        <label style="font-size:11px;color:var(--tx-dim);margin-left:10px"><input type="checkbox" id="hflip"> Horizontal</label>
       </div>
       <div class="btn-row"><button class="btn" id="btn-img">Appliquer</button></div>
       <button class="btn ghost" id="btn-sensor-open" style="width:100%;margin-top:8px">Capteur&hellip;</button>
@@ -399,7 +415,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   </div>
 
   <div class="panel">
-    <div class="panel-head">S&eacute;curit&eacute; <span class="tag">RTSP DIGEST / HTTP BASIC</span></div>
+    <div class="panel-head">S&eacute;curit&eacute; <span class="tag">HTTP BASIC</span></div>
     <div class="panel-body">
       <label class="fld"><input type="checkbox" id="auth-http"> Protéger la page web / API (Basic)</label>
       <div style="font-size:9px;color:var(--cy-dim);letter-spacing:.08em;margin:-4px 0 4px">
@@ -624,6 +640,8 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   rotSel.addEventListener('change', applyRot);
   window.addEventListener('resize', applyRot);
+  if (window.ResizeObserver) new ResizeObserver(applyRot).observe(videoEl.parentElement);
+  applyRot();  // the browser may restore a previous selection
 
   /* ---------- Flashlight ---------- */
   var flashOn = false;
@@ -688,11 +706,11 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
          : n > 1024 ? (n / 1024).toFixed(0) + ' Ko' : n + ' o';
   }
   function loadFiles() {
-    api('/files').then(function (j) {
+    api('/files').then(function (files) {
       var el = $('file-list');
       el.innerHTML = '';
-      if (!j.files || !j.files.length) { el.textContent = 'aucun snapshot'; return; }
-      j.files.forEach(function (f) {
+      if (!files.length) { el.textContent = 'aucun snapshot'; return; }
+      files.forEach(function (f) {
         var d = document.createElement('div');
         d.style.cssText = 'display:flex;justify-content:space-between;gap:8px;padding:2px 0';
         var link = document.createElement('a');
@@ -791,12 +809,15 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   /* ---------- Modale capteur : mini-flux MJPEG pour prévisualiser ---------- */
   var sensorModal = $('sensor-modal'), sensorCam = $('sensor-cam');
   function openSensor() {
-    sensorCam.src = '/mjpeg';   // second stream, stopped on close
+    videoEl.removeAttribute('src');  // one stream at a time: the preview takes over
+    sensorCam.src = '/mjpeg';
     sensorModal.classList.add('open');
   }
   function closeSensor() {
+    if (!sensorModal.classList.contains('open')) return;
     sensorModal.classList.remove('open');
     sensorCam.removeAttribute('src');  // aborts the MJPEG connection
+    videoEl.src = '/mjpeg?t=' + Date.now();
   }
   $('btn-sensor-open').addEventListener('click', openSensor);
   $('sensor-close').addEventListener('click', closeSensor);
@@ -851,7 +872,7 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         // Manual exposure/gain only take effect with the auto loops off.
         if (id === 'expo' && aecCb.checked) { aecCb.checked = false; queueSensor(); }
         if (id === 'gain' && agcCb.checked) { agcCb.checked = false; queueSensor(); }
-        if (id === 'awbg' && awbgCb.checked && awbCb.checked) { awbCb.checked = false; }
+        if (id === 'awbg' && awbGainCb.checked && awbCb.checked) { awbCb.checked = false; }
         queueSensor();
       });
       el.addEventListener('change', queueSensor);
@@ -930,8 +951,10 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
   }
   var lastCap = -1, lastCapT = 0;
   function poll() {
+    if (document.hidden) return;
     api('/status').then(function (s) {
       say('');
+      if (s.sys && s.sys.host) $('cam-id').textContent = s.sys.host.toUpperCase();
       // fps = delta of the cumulative capture counter between two polls.
       var now = Date.now();
       if (s.frames && typeof s.frames.captured === 'number') {
