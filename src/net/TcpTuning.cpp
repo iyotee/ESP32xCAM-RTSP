@@ -24,6 +24,7 @@ constexpr unsigned kMaxGrown = tcpbudget::kMaxGrownInternalRam;
 #endif
 
 unsigned gGrown = 0;
+unsigned gVideoStreams = 0;
 
 // The established TCP pcb behind `fd`, or nullptr. Call with the core locked.
 struct tcp_pcb *establishedPcb(int fd) {
@@ -68,6 +69,10 @@ size_t stockRoom(int fd, uint16_t extra) {
 }  // namespace
 
 bool SendBoost::grow(const Socket &s, uint16_t extra) {
+  if (!counted_) {
+    counted_ = true;
+    ++gVideoStreams;
+  }
   if (held_) return true;
   if (!s.valid() || extra == 0) return false;
   // 8BIT: plain INTERNAL also counts IRAM, which lwIP cannot allocate from.
@@ -89,6 +94,10 @@ bool SendBoost::grow(const Socket &s, uint16_t extra) {
 }
 
 void SendBoost::release() {
+  if (counted_) {
+    counted_ = false;
+    --gVideoStreams;
+  }
   if (!held_) return;
   held_ = false;
   --gGrown;
@@ -101,7 +110,7 @@ size_t SendBoost::allowance(const Socket &s) const {
 #else
   if (!held_ || !s.valid()) return SIZE_MAX;
   return tcpbudget::sendAllowance(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                                  stockRoom(s.fd(), extra_));
+                                  stockRoom(s.fd(), extra_), gVideoStreams);
 #endif
 }
 

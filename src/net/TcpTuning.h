@@ -9,7 +9,8 @@
 //
 // On the classic ESP32 queued data (lwIP and WiFi driver copies) lives in
 // internal RAM, so allowance() throttles an enlarged socket when that heap
-// runs low. The ESP32-S3 builds keep those buffers in PSRAM.
+// runs low or when a second video stream shares it. The ESP32-S3 builds keep
+// those buffers in PSRAM.
 #pragma once
 
 #include <stddef.h>
@@ -26,7 +27,8 @@ class SendBoost {
   SendBoost(const SendBoost &) = delete;
   SendBoost &operator=(const SendBoost &) = delete;
 
-  // Adds `extra` bytes once per held place; false when disabled or refused.
+  // Call when a video stream starts on `s`: registers it and adds `extra`
+  // bytes once per held place; false when disabled or refused.
   bool grow(const Socket &s, uint16_t extra);
   // Gives the place back (the credit itself dies with the connection).
   void release();
@@ -35,6 +37,7 @@ class SendBoost {
   static unsigned active();
 
  private:
+  bool counted_ = false;  // this object is one of the video streams
   bool held_ = false;
   uint16_t extra_ = 0;
 };

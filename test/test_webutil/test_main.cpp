@@ -73,21 +73,26 @@ static void test_tcp_growth_respects_socket_count_and_heap() {
 
 static void test_send_allowance_spends_only_heap_above_the_floor() {
   // Every queued byte costs about two: lwIP's copy and the WiFi driver's.
-  TEST_ASSERT_EQUAL_size_t(17 * 1024, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 0));
-  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor, 0));
-  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(1024, 0));
+  TEST_ASSERT_EQUAL_size_t(17 * 1024, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 0, 1));
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor, 0, 1));
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(1024, 0, 1));
 }
 
 static void test_send_allowance_never_goes_below_the_stock_window() {
-  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(1024, 5744));
-  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 4096, 5744));
+  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(1024, 5744, 1));
+  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 4096, 5744, 1));
 }
 
 static void test_send_allowance_skips_dribbles_beyond_the_stock_window() {
   // Less than a segment of headroom: a tiny send would cost a whole buffer.
-  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 0));
-  TEST_ASSERT_EQUAL_size_t(300, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 300));
-  TEST_ASSERT_EQUAL_size_t(tcpbudget::kMss, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2 * tcpbudget::kMss, 0));
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 0, 1));
+  TEST_ASSERT_EQUAL_size_t(300, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2000, 300, 1));
+  TEST_ASSERT_EQUAL_size_t(tcpbudget::kMss, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 2 * tcpbudget::kMss, 0, 1));
+}
+
+static void test_send_allowance_stays_stock_when_streams_share_the_heap() {
+  TEST_ASSERT_EQUAL_size_t(0, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 0, 2));
+  TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 5744, 3));
 }
 
 int main() {
@@ -95,6 +100,7 @@ int main() {
   RUN_TEST(test_send_allowance_spends_only_heap_above_the_floor);
   RUN_TEST(test_send_allowance_never_goes_below_the_stock_window);
   RUN_TEST(test_send_allowance_skips_dribbles_beyond_the_stock_window);
+  RUN_TEST(test_send_allowance_stays_stock_when_streams_share_the_heap);
   RUN_TEST(test_param_reads_a_value_from_the_request_line);
   RUN_TEST(test_param_decodes_percent_escapes_and_truncates);
   RUN_TEST(test_param_requires_the_whole_key);

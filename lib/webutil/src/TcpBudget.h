@@ -23,9 +23,11 @@ constexpr size_t kHeapFloor = 40 * 1024;
 uint16_t clampExtra(long requested);
 // Whether one more socket may receive `extra` bytes of send buffer.
 bool mayGrow(uint16_t extra, unsigned grownSockets, unsigned maxGrown, size_t freeInternalHeap);
-// Bytes an enlarged socket may hand to lwIP now. `stockRoom` (what is left of
-// the standard lwIP window) is always allowed; beyond it, each queued byte
-// costs about two of internal heap: lwIP's copy and the WiFi driver's.
-size_t sendAllowance(size_t freeInternalHeap, size_t stockRoom);
+// Bytes an enlarged socket may hand to lwIP now when queued data lives in
+// internal RAM. `stockRoom` (what is left of the standard lwIP window) is
+// always allowed. Beyond it only a lone video stream may go, since another
+// stream's share of that heap cannot be bounded; each queued byte then costs
+// about two of heap: lwIP's copy and the WiFi driver's.
+size_t sendAllowance(size_t freeInternalHeap, size_t stockRoom, unsigned videoStreams);
 
 }  // namespace tcpbudget
