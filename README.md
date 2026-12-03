@@ -263,17 +263,21 @@ All later updates can be done [over the air](#-ota-firmware-updates).
 
 | Service | URL / port | Notes |
 |---|---|---|
-| RTSP stream | `rtsp://<ip>:8554/live/ch00_0` | TCP interleaved or UDP; track control `track1` |
+| RTSP stream | `rtsp://<ip>:8554/live/ch00_0` | TCP interleaved or UDP; track control `track1`. The former `/stream=0` path is still accepted |
 | RTP / RTCP (UDP mode) | server ports `6970` / `6971` | shared by all UDP sessions |
 | HTTP MJPEG | `http://<ip>/mjpeg` | `multipart/x-mixed-replace`, CORS enabled |
 | Snapshot | `http://<ip>/jpg` | one JPEG, `Content-Length` set |
 | Status page | `http://<ip>/` | live preview, PTZ, settings |
-| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `authRtsp`, `authHttp`, `user`, `frameSizes[]` |
+| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `authRtsp`, `authHttp`, `user`, `tcpbuf`, `frameSizes[]` |
 | Settings change | `GET http://<ip>/settings?framesize=N&quality=N&authhttp=0\|1&user=..&pass=..` | applied live, persisted in NVS |
+| Status | `GET http://<ip>/status` | camera, frame counters, heap (current and minimum), WiFi, `build` (environment, board, flash, PSRAM) |
 | OTA upload page | `http://<ip>:3232/` | HTTP Basic auth |
 | OTA upload endpoint | `POST http://<ip>:3232/upload` | multipart field `firmware` |
+| OTA rollback | `POST http://<ip>:3232/rollback` | boots the image replaced by the last update |
 
-The device also registers the DHCP hostname **`esp32xcam`**.
+Each camera registers its own DHCP and mDNS name, **`esp32xcam-xxxx`** (last two
+bytes of its MAC address), so several cameras can share a network:
+`http://esp32xcam-xxxx.local/`. The name is shown in the web page's top bar.
 
 ### Runtime settings (web UI or `/settings`)
 
@@ -287,8 +291,14 @@ The device also registers the DHCP hostname **`esp32xcam`**.
   can connect directly; protect the network instead (VLAN, firewall, reverse
   proxy). If you get locked out of the web UI, `GET /settings?authreset=1`
   disables authentication without touching any other setting (`?factory=1`
-  does a full reset). Note this authenticates access only — RTSP has no
+  does a full reset). Both work without credentials only when they are the
+  sole query parameter. Note this authenticates access only — RTSP has no
   practical TLS mode, so the video remains readable on the local network.
+- **TCP send buffer** (`tcpbuf=N`, bytes, `0` = off): the prebuilt Arduino lwIP
+  allows only 5744 unacknowledged bytes per connection, so a video stream over
+  TCP stalls whenever WiFi latency rises. `tcpbuf` grants video connections that
+  much extra send buffer (2048–17232), at most two at a time and only while more
+  than 64 KB of internal heap is free. Applies to connections opened afterwards.
 
 ---
 
@@ -480,7 +490,9 @@ The build fails with an explicit message if `secrets.h` is missing.
 
 | Constant | Default | Description |
 |---|---|---|
-| `kHostname` | `"esp32xcam"` | DHCP hostname |
+| `kHostname` | `"esp32xcam"` | DHCP / mDNS name prefix (`-xxxx` from the MAC is appended) |
+| `kTcpExtraSndBuf` | `0` | default of the `tcpbuf` setting |
+| `kLegacyRtspPath` | `"stream=0"` | former stream path, still accepted |
 | `kServerName` | `"ESP32xCAM-RTSP/2.0"` | RTSP `Server:` header and status page title |
 | `kFrameSize` | `FRAMESIZE_SVGA` | resolution (800×600); see the table below |
 | `kJpegQuality` | `20` | sensor JPEG quality, 0–63, **lower = better and larger** |
@@ -572,6 +584,9 @@ curl -u admin:<OTA_PASSWORD> \
 
 **From a browser**: open `http://<ip>:3232/`, log in, choose `firmware.bin`, upload.
 
+**Going back**: `curl -u admin:<OTA_PASSWORD> -X POST http://<ip>:3232/rollback`
+boots the image the last update replaced (until the next update overwrites it).
+
 What happens during an update:
 
 1. Credentials are checked before a single byte is written to flash (`401` otherwise).
@@ -637,8 +652,11 @@ ESP32xCAM-RTSP/
 │   │   ├── HuffmanStd.h      ITU-T T.81 Annex K tables (validation reference)
 │   │   ├── RtpJpegPacketizer RTP + JPEG headers, fragmentation, marker bit
 │   │   └── Rtcp              RTCP Sender Report + SDES CNAME
-│   └── rtsp/
-│       └── RtspParser        incremental bounded parser, Transport header, URI matching
+│   ├── rtsp/
+│   │   └── RtspParser        incremental bounded parser, Transport header, URI matching
+│   └── webutil/
+│       ├── HttpQuery         query parameters, unauthenticated recovery rule
+│       └── TcpBudget         limits for the enlarged TCP send buffer
 ├── src/                      firmware (Arduino-ESP32)
 │   ├── main.cpp              boot sequence, event loop, health log
 │   ├── Camera                sensor init/deinit, RAII frame-buffer guard
@@ -650,6 +668,7 @@ ESP32xCAM-RTSP/
 │   ├── WifiLink              station mode, events, reconnection watchdog
 │   └── net/
 │       ├── Socket            RAII non-blocking lwIP sockets
+│       ├── TcpTuning         extra TCP send buffer for video connections
 │       └── Outbox.h          ordered transmit queue, zero-copy tail, stall detection
 ├── test/                     Unity tests run on the host (pio test -e native)
 ├── .github/workflows/ci.yml  build + size check + unit tests
