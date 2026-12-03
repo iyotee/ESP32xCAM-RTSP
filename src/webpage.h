@@ -872,7 +872,6 @@ static const char kIndexHtml[] PROGMEM = R"rawliteral(
         // Manual exposure/gain only take effect with the auto loops off.
         if (id === 'expo' && aecCb.checked) { aecCb.checked = false; queueSensor(); }
         if (id === 'gain' && agcCb.checked) { agcCb.checked = false; queueSensor(); }
-        if (id === 'awbg' && awbGainCb.checked && awbCb.checked) { awbCb.checked = false; }
         queueSensor();
       });
       el.addEventListener('change', queueSensor);

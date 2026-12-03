@@ -261,8 +261,12 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     const FrameHub::Stats &t = hub.peekTotals();
     int iw = 0, ih = 0;
     frameSizeDims(int(camera::running() ? camera::frameSize() : settings::frameSize()), &iw, &ih);
-    uint32_t flashChip = 0;
-    if (esp_flash_get_physical_size(nullptr, &flashChip) != ESP_OK) flashChip = 0;
+    // Read once: querying the chip pauses both cores, not something to do on
+    // every poll while video is flowing.
+    static const uint32_t flashChip = [] {
+      uint32_t size = 0;
+      return esp_flash_get_physical_size(nullptr, &size) == ESP_OK ? size : 0u;
+    }();
     const int b = body == nullptr ? -1 : snprintf(
         body, kStatusCapacity,
         "{\"camera\":{\"running\":%s,\"pid\":\"0x%04x\",\"initError\":%d},"
@@ -285,9 +289,9 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         static_cast<unsigned long>(t.captureFailed), static_cast<unsigned long>(t.rtpRejected),
         static_cast<unsigned long>(t.noFreeSlot), static_cast<unsigned long>(t.grabStalls),
         static_cast<unsigned long>(t.maxGrabMs), rtpjpeg::toString(hub.lastJpegError()),
-        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL)),
-        unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)),
-        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL)),
+        unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+        unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
         unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)), WiFi.RSSI(), int(WiFi.channel()),
         int(WiFi.getTxPower()), unsigned(rtspSessions), unsigned(settings::tcpExtra()),
         net::SendBoost::active(), wifilink::hostname(), static_cast<unsigned long>(millis() / 1000),

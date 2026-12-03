@@ -39,7 +39,14 @@ bool addCredit(int fd, uint16_t extra) {
 
 bool SendBoost::grow(const Socket &s, uint16_t extra) {
   if (held_) return true;
-  if (!s.valid() || !tcpbudget::mayGrow(extra, gGrown, heap_caps_get_free_size(MALLOC_CAP_INTERNAL))) return false;
+  if (!s.valid() || extra == 0) return false;
+  // 8BIT: plain INTERNAL also counts IRAM, which lwIP cannot allocate from.
+  const size_t freeHeap = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!tcpbudget::mayGrow(extra, gGrown, freeHeap)) {
+    log_w("TCP send buffer left as is: %u enlarged socket(s), %u B of internal heap free", gGrown,
+          unsigned(freeHeap));
+    return false;
+  }
   if (!addCredit(s.fd(), extra)) {
     log_w("cannot enlarge the TCP send buffer");
     return false;
