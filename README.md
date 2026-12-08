@@ -102,7 +102,7 @@ specifies. Compared on the same board:
 | Incoming RTCP over TCP | parsed as RTSP text | **correctly framed and discarded** |
 | SDP | invented attributes, hard-coded values | **minimal and exact** |
 | OTA | open to the whole LAN | **HTTP Basic auth + rollback guard** |
-| Automated tests | none | **19 host unit tests, FFmpeg loopback, live check, CI** |
+| Automated tests | none | **41 host unit tests, FFmpeg loopback, live check, CI** |
 
 ---
 
@@ -131,11 +131,10 @@ specifies. Compared on the same board:
   skips the ones it could not send, so latency never accumulates.
 - **Stall protection**: a client that accepts no data for 1.5 s is disconnected; it
   can never slow down the others.
-- Up to **4 RTSP sessions + 2 HTTP viewers** at the same time.
+- Up to **4 RTSP sessions + 4 HTTP viewers** at the same time.
 
 ### Robustness
-- **Single cooperative event loop, no blocking socket call**: no mutexes, no
-  per-client tasks, no priority inversion.
+- **Decoupled capture + event-driven `select()` network loop**: a dedicated FreeRTOS `cam_cap` task grabs frames under a critical-section mux (`portMUX_TYPE`) with atomic slot refcounts, while non-blocking sockets wake on `lwIP select()` with no per-client tasks.
 - **Strict JPEG validation** before transmission: truncated frames, progressive JPEGs,
   non-standard Huffman tables, unsupported sampling or dimensions are rejected with an
   explicit log line instead of producing corrupt video.
@@ -157,6 +156,15 @@ specifies. Compared on the same board:
 - **Status page** on `http://<ip>/` with a live preview.
 - **Continuous integration**: GitHub Actions builds the firmware, checks the OTA slot
   size and runs the unit tests on every push.
+
+### ONVIF & PTZ
+- **WS-Discovery** (UDP multicast `3702`) and **ONVIF SOAP** (`POST /onvif/`): Device
+  service, Media service (`GetProfiles`, `GetStreamUri`, `GetSnapshotUri`, video
+  source/encoder configurations) and PTZ service (`AbsoluteMove`, `RelativeMove`,
+  `ContinuousMove`, `Stop`, `GotoHomePosition`, `SetHomePosition`, NVS-persisted presets).
+- **Dual hobby servos via LEDC PWM** (timer 1, 50 Hz, 500–2400 µs): pan/tilt control from
+  the web UI, HTTP `/ptz` API, or ONVIF NVRs. Default AI-Thinker pins are **GPIO 14/15**
+  (avoiding the GPIO 12 MTDI strapping conflict).
 
 ---
 
@@ -269,11 +277,17 @@ All later updates can be done [over the air](#-ota-firmware-updates).
 | RTP / RTCP (UDP mode) | server ports `6970` / `6971` | shared by all UDP sessions |
 | HTTP MJPEG | `http://<ip>/mjpeg` | `multipart/x-mixed-replace`, CORS enabled |
 | Snapshot | `http://<ip>/jpg` | one JPEG, `Content-Length` set |
-| Status page | `http://<ip>/` | live preview, PTZ, settings |
-| Settings | `GET http://<ip>/settings` | JSON: `frameSize`, `quality`, `authRtsp`, `authHttp`, `user`, `tcpbuf`, `frameSizes[]` |
+| Status page | `http://<ip>/` | live preview, PTZ, settings (gzip-compressed PROGMEM UI) |
+| Log console | `http://<ip>/logview` | standalone live log console (gzip-compressed UI) |
+| Log feed | `GET http://<ip>/logs[?since=N\|clear=1]` | ring buffer of captured `ESP_LOG` / `log_*` output |
+| PTZ control | `GET http://<ip>/ptz?pan=N&tilt=N` | also `panvel` / `tiltvel` continuous move, or `GET /ptz/home` |
+| Flashlight | `GET http://<ip>/flashlight[?on=0\|1]` | LED state / toggle |
+| Snapshots | `GET http://<ip>/snap`, `/files`, `/file?name=x.jpg[&del=1]` | capture to SPIFFS, list, download or delete |
+| Settings | `GET http://<ip>/settings` | JSON (`?export=1` full backup, `POST /settings` JSON import) |
 | Settings change | `GET http://<ip>/settings?framesize=N&quality=N&authhttp=0\|1&user=..&pass=..` | applied live, persisted in NVS |
-| Status | `GET http://<ip>/status` | camera, frame counters, heap (current and minimum), WiFi, `build` (environment, board, flash, PSRAM) |
-| OTA upload page | `http://<ip>:3232/` | HTTP Basic auth |
+| Status | `GET http://<ip>/status` | camera, frame counters, heap (current and minimum), WiFi, PTZ, `build` |
+| ONVIF SOAP | `POST http://<ip>:80/onvif/` | Device + Media + PTZ services (`WS-Discovery` on UDP `3702`) |
+| OTA upload page | `http://<ip>:3232/` | HTTP Basic auth (non-blocking socket server, no `WebServer` overhead) |
 | OTA upload endpoint | `POST http://<ip>:3232/upload` | multipart field `firmware` |
 | OTA rollback | `POST http://<ip>:3232/rollback` | boots the image replaced by the last update |
 
@@ -497,14 +511,14 @@ The build fails with an explicit message if `secrets.h` is missing.
 | Constant | Default | Description |
 |---|---|---|
 | `kHostname` | `"esp32xcam"` | DHCP / mDNS name prefix (`-xxxx` from the MAC is appended) |
-| `kTcpExtraSndBuf` | `0` | default of the `tcpbuf` setting |
+| `kTcpExtraSndBuf` | `8616` | default extra TCP send buffer (`tcpbuf` setting) |
 | `kLegacyRtspPath` | `"stream=0"` | former stream path, still accepted |
 | `kServerName` | `"ESP32xCAM-RTSP/2.0"` | RTSP `Server:` header and status page title |
 | `kFrameSize` | `FRAMESIZE_SVGA` | resolution (800×600); see the table below |
-| `kJpegQuality` | `20` | sensor JPEG quality, 0–63, **lower = better and larger** |
+| `kJpegQuality` | `10` | sensor JPEG quality, 0–63, **lower = better and larger** |
 | `kXclkHz` | `20000000` | sensor clock |
-| `kFrameBufferCount` | `2` | driver frame buffers in PSRAM |
-| `kTargetFps` | `10` | capture and stream rate |
+| `kFrameBufferCount` | `2` | base driver frame buffers (`Camera.cpp` uses 3 in PSRAM) |
+| `kTargetFps` | `30` | target capture and stream rate |
 | `kRtspPort` | `8554` | RTSP listening port |
 | `kRtspPath` | `"live/ch00_0"` | stream path (`rtsp://<ip>:8554/live/ch00_0`) |
 | `kMaxRtspSessions` | `4` | simultaneous RTSP sessions; extra clients get `503` |
@@ -512,7 +526,9 @@ The build fails with an explicit message if `secrets.h` is missing.
 | `kRtpServerPort` | `6970` | UDP RTP port (RTCP = +1) |
 | `kRtpMaxPayload` | `1400` | RTP payload size, fits a 1500-byte MTU |
 | `kHttpPort` | `80` | HTTP port |
-| `kMaxHttpClients` | `2` | simultaneous HTTP connections |
+| `kMaxHttpClients` | `4` | simultaneous HTTP connections |
+| `kPanServoPin` / `kTiltServoPin` | `board::kPanServo` / `board::kTiltServo` | PTZ servo GPIOs (`14` / `15` on AI-Thinker) |
+| `kFlashPin` | `board::kFlashLed` | flashlight LED GPIO (`4` on AI-Thinker) |
 | `kOtaPort` | `3232` | OTA port |
 | `kSendStallTimeoutMs` | `1500` | a client that accepts no data for this long is dropped |
 | `kClientIdleTimeoutMs` | `120000` | idle timeout for clients without keep-alive / RTCP |
@@ -528,7 +544,8 @@ The build fails with an explicit message if `secrets.h` is missing.
 
 `config.h` copies those values into `cfg::kFlashPin`, `cfg::kPanServoPin` and
 `cfg::kTiltServoPin`, so the AI-Thinker keeps its flash LED on GPIO4 and PTZ on
-GPIO12/13 while other boards simply have no PTZ/flashlight. To add a new board,
+GPIO14/15 (avoiding the ESP32 MTDI strapping pin on GPIO12) while other boards simply
+have no PTZ/flashlight. To add a new board,
 add a `CAMERA_MODEL_*` branch in `board_pins.h` (copy the pinout from the board
 vendor or `esp32-camera`/Arduino `camera_pins.h`) and an `[env:*]` in
 `platformio.ini` with `-DCAMERA_MODEL_*`.
@@ -552,13 +569,14 @@ qualifies:
 | `FRAMESIZE_HD` | 1280×720 | 16:9, fewer clients or lower fps |
 | `FRAMESIZE_UXGA` | 1600×1200 | single client; the sensor delivers fewer fps |
 
-Bandwidth ≈ *frame size × fps × number of clients*. Measured on an AI-Thinker board
-at SVGA and 10 fps (frame size depends heavily on the scene):
+Bandwidth ≈ *frame size × fps × number of clients*. Example measurement on an AI-Thinker board
+at SVGA and 10 fps (frame size depends heavily on the scene); the firmware ships with
+SVGA, `kJpegQuality = 10` and `kTargetFps = 30` and can be lowered live via `/settings`:
 
-| `kJpegQuality` | Average frame | Per client | 2 RTSP + 1 UDP + 1 HTTP clients |
+| `kJpegQuality` | Average frame (at 10 fps) | Per client | 2 RTSP + 1 UDP + 1 HTTP clients |
 |---|---|---|---|
 | 12 | ~42 KB | ~3.4 Mbit/s | WiFi saturated: 6–7 fps per client |
-| **20** (default) | **~18 KB** | **~1.4 Mbit/s** | **10 fps for every client** |
+| 20 | ~18 KB | ~1.4 Mbit/s | 10 fps for every client |
 
 ### Sensor tuning
 
@@ -609,7 +627,8 @@ What happens during an update:
 > [!IMPORTANT]
 > OTA cannot change the partition table. Keep `partitions_ota.csv` identical to the
 > one on the device and keep `firmware.bin` below **1,310,720 bytes** (the CI checks
-> this). The current build is about 1.1 MB.
+> this). Built binaries range from ~1.15 to ~1.27 MB (`esp32cam`: ~1.23 MB).
+> After editing files under `web/`, regenerate `src/webpage.h` with `python web/pack.py`.
 
 ---
 
@@ -620,28 +639,30 @@ What happens during an update:
 
 ```mermaid
 flowchart LR
-    CAM["OV2640<br/>JPEG encoder"] -->|DMA| DRV["esp32-camera<br/>driver buffers"]
-    DRV -->|"1 grab per period<br/>(only on demand)"| HUB["FrameHub<br/>4 ref-counted PSRAM slots<br/>JPEG parsed once"]
+    CAM["OV2640<br/>JPEG encoder"] -->|DMA| DRV["esp32-camera<br/>3 PSRAM buffers"]
+    DRV -->|"FreeRTOS cam_cap task<br/>(demand + backpressure)"| HUB["FrameHub<br/>6 ref-counted PSRAM slots<br/>JPEG parsed once for RTSP"]
     HUB -->|"RTP/JPEG<br/>RFC 2435"| RTSP["RtspServer<br/>up to 4 sessions"]
-    HUB -->|"zero-copy<br/>multipart"| HTTP["HttpMjpegServer<br/>up to 2 clients"]
-    RTSP -->|"TCP interleaved"| C1["FFmpeg / go2rtc / NVR"]
+    HUB -->|"zero-copy<br/>multipart"| HTTP["HttpMjpegServer<br/>up to 4 clients"]
+    RTSP -->|"TCP interleaved"| C1["FFmpeg / oxrtc / NVR"]
     RTSP -->|"UDP 6970/6971"| C2["VLC"]
-    HTTP --> C3["Browser / Home Assistant"]
-    OTA["OtaServer :3232"] -.->|"stop streaming,<br/>free memory"| HUB
+    HTTP -->|"MJPEG / ONVIF / UI"| C3["Browser / Home Assistant / ONVIF"]
+    DISC["OnvifDiscovery :3702"] -.->|WS-Discovery| HTTP
+    OTA["OtaServer :3232"] -.->|"pause cam_cap,<br/>free memory"| HUB
 ```
 
-Everything runs in **one cooperative loop** on the Arduino task (core 1). Each
-iteration:
+Capture and networking run in **two decoupled stages**:
 
-1. checks WiFi health and serves the OTA server;
-2. lets the `FrameHub` capture a frame if one is due **and** at least one client wants
-   frames;
-3. lets every RTSP session read requests, packetize and send what its socket accepts;
-4. does the same for HTTP clients;
-5. yields for 1 ms (idle task, watchdog, lwIP).
+1. a dedicated FreeRTOS `cam_cap` task grabs frames from the camera driver only when
+   clients want video and a slot is free, extracts RFC 2435 scan info only when RTSP
+   sessions exist, and publishes reference-counted PSRAM slots under a critical section;
+2. the main loop runs WiFi supervision, PTZ servo updates, OTA, WS-Discovery, RTSP,
+   and HTTP on non-blocking sockets backed by bounded `DynOutbox` / `Outbox` queues,
+   then sleeps in `lwIP select()` (1–20 ms adaptive timeout, with a 20 ms continuous-burst
+   yield guard for `IDLE1` and `cam_cap`).
 
-No streaming socket call ever blocks. Back-pressure is handled per client by a
-fixed-size `Outbox` that resumes partial writes exactly where they stopped.
+No streaming socket call ever blocks, UDP bursts are paced (2 packets max per cycle with
+350 µs spacing and 150 ms stale-frame drop), and `Outbox::isThrottled()` prevents busy
+`select()` wakeups whenever heap-protection throttling reduces the TCP send budget to zero.
 
 ### Source tree
 
@@ -663,22 +684,35 @@ ESP32xCAM-RTSP/
 │   ├── supervise/
 │   │   └── LinkWatch         when to retry WiFi and when to restart
 │   └── webutil/
-│       ├── HttpQuery         query parameters, unauthenticated recovery rule
+│       ├── HttpQuery         query parameters, case-insensitive headers, recovery rule
+│       ├── MultipartStream   streaming multipart/form-data parser for OTA uploads
 │       └── TcpBudget         limits for the enlarged TCP send buffer
+├── web/                      source HTML UI packed as gzip arrays by pack.py
+│   ├── index.html            main control page
+│   ├── logview.html          standalone log viewer
+│   └── pack.py               generates gzip-compressed PROGMEM arrays in src/webpage.h
 ├── src/                      firmware (Arduino-ESP32)
-│   ├── main.cpp              boot sequence, event loop, health log
-│   ├── Camera                sensor init/deinit, RAII frame-buffer guard
-│   ├── FrameHub              capture scheduling, PSRAM slots, reference counting
-│   ├── RtspServer            listener, session pool, shared UDP sockets
-│   ├── RtspSession           RTSP state machine, RTP over TCP/UDP, RTCP
-│   ├── HttpMjpegServer       non-blocking HTTP/1.1, multipart stream, snapshot
-│   ├── OtaServer             authenticated upload, rollback guard
+│   ├── main.cpp              boot sequence, lwIP select() loop, health log
+│   ├── Camera                sensor init/deinit, 3-buffer PSRAM config, image controls
+│   ├── FrameHub              cam_cap FreeRTOS task, PSRAM slots, atomic ref-counting
+│   ├── RtspServer            listener, PSRAM session pool, shared UDP sockets
+│   ├── RtspSession           RTSP state machine, RTP over TCP/UDP, paced bursts, RTCP
+│   ├── HttpMjpegServer       keep-alive HTTP/1.1, MJPEG, /snap, /logs, /settings, /onvif/
+│   ├── Onvif                 ONVIF Device, Media & PTZ SOAP handlers + NVS presets
+│   ├── OnvifDiscovery        WS-Discovery responder (UDP 3702)
+│   ├── Ptz                   LEDC 50 Hz dual-servo driver (float continuous tracking)
+│   ├── Flashlight            flash LED control
+│   ├── Settings              dirty-checked NVS persistence, JSON export/import
+│   ├── LogCapture            thread-safe ESP_LOG / Arduino log ring buffer
+│   ├── Auth                  HTTP Basic authentication helper
+│   ├── webpage.h             generated gzip PROGMEM assets (from web/)
+│   ├── OtaServer             non-blocking :3232 OTA upload + rollback guard
 │   ├── WifiLink              station mode, events, reconnection watchdog
 │   ├── Supervisor            loop watchdog, restart counters
 │   └── net/
 │       ├── Socket            RAII non-blocking lwIP sockets
 │       ├── TcpTuning         extra TCP send buffer for video connections
-│       └── Outbox.h          ordered transmit queue, zero-copy tail, stall detection
+│       └── Outbox.h / .cpp   OutboxCore, fixed Outbox & PSRAM DynOutbox, stall detection
 ├── test/                     Unity tests run on the host (pio test -e native)
 ├── .github/workflows/ci.yml  build + size check + unit tests
 ├── partitions_ota.csv        4 MB layout with two OTA slots
@@ -695,7 +729,7 @@ ESP32xCAM-RTSP/
 | **Parse every JPEG once, at capture** | Validation and scan extraction are shared by all RTSP sessions. A frame that RFC 2435 cannot carry is still served over HTTP. |
 | **Quantization tables in-band (Q = 255)** | The receiver uses the exact tables of each frame instead of deriving them from a quality factor; any sensor quality setting works. |
 | **Keep EOI at the end of the scan** | RFC 2435 receivers tolerate trailing bytes; with it, FFmpeg never prints `EOI missing, emulating`. |
-| **Single event loop, non-blocking sockets** | Deterministic, no locks, no per-client stacks, no priority inversion between clients. |
+| **Capture task + event-driven `select()` loop** | Dedicated FreeRTOS `cam_cap` task fills `FrameHub` without blocking network I/O; network services use non-blocking sockets woken by `lwIP select()`. |
 | **Fixed-size buffers, no `String` in the hot path** | No heap fragmentation over weeks of uptime. |
 | **One UDP socket pair for all sessions** | lwIP is built with 16 sockets; per-session UDP sockets would cap the client count. |
 | **Platform-independent `lib/`** | Protocol code is compiled and tested on a PC with `-Werror`, including exhaustive truncation tests. |
@@ -704,12 +738,12 @@ ESP32xCAM-RTSP/
 
 | Item | Location | Size |
 |---|---|---|
-| Firmware image | flash (1.25 MB OTA slot) | ~1.1 MB |
-| Static RAM (`.data` + `.bss`) | internal DRAM | ~95 KB of 320 KB |
-| Driver frame buffers (×2) | PSRAM, or internal DRAM in no-PSRAM fallback | allocated by the camera driver |
-| FrameHub slots (×4) | PSRAM, or internal DRAM in no-PSRAM fallback | grown on demand in 16 KB steps |
-| Per RTSP session | internal DRAM (static) | ~11 KB (1 KB rx, 8 KB tx, 1.4 KB UDP packet) |
-| Per HTTP client | internal DRAM (static) | ~1.5 KB |
+| Firmware image | flash (1.25 MB OTA slot) | ~1.15–1.27 MB (`esp32cam`: ~1.23 MB) |
+| Static RAM (`.data` + `.bss`) | internal DRAM | ~64–66 KB of 320 KB (`esp32cam`: 65,748 B) |
+| Driver frame buffers | PSRAM (`fb_count = 3`), or DRAM fallback | allocated by the camera driver |
+| FrameHub slots | PSRAM (×6), or DRAM fallback (×3) | grown on demand in 16 KB steps |
+| Per RTSP session | PSRAM via `memcaps` (or DRAM fallback) | `DynOutbox` (16 KB PSRAM / 8 KB DRAM) + session state |
+| Per HTTP client | PSRAM via `memcaps` (or DRAM fallback) | `Outbox<4608>` + `1 KB rx` + client state |
 
 ---
 
@@ -748,7 +782,7 @@ a=control:*
 a=range:npt=0-
 m=video 0 RTP/AVP 26
 a=rtpmap:26 JPEG/90000
-a=framerate:10
+a=framerate:30
 a=control:track1
 ```
 
@@ -794,8 +828,9 @@ around −60 dBm), with FFmpeg 8.0.1 clients on the LAN:
 
 Limits:
 
-- **Sessions**: lwIP is built with 16 sockets. ESP32xCAM-RTSP uses 3 listening
-  sockets, 2 UDP sockets, up to 4 RTSP and 2 HTTP connections and 1 OTA connection.
+- **Sessions**: lwIP is built with 16 sockets. ESP32xCAM-RTSP uses 3 TCP
+  listening sockets, 2 RTP/RTCP UDP sockets, 1 WS-Discovery UDP socket, up to 4 RTSP
+  and 4 HTTP connections, and 1 OTA connection.
   Use a [media server](#-clients--integrations) to serve more viewers.
 - **WiFi throughput** is the real bottleneck: count ~1.4 Mbit/s per client at the
   defaults and leave headroom.
@@ -804,9 +839,10 @@ Limits:
 
 ## 🧪 Testing & validation
 
-The protocol libraries have **19 host unit tests** covering JPEG parsing, malformed
-and truncated images, RTP/JPEG packetization, RTCP sender reports, and incremental
-RTSP parsing. They run without an ESP32:
+The protocol and HTTP utility libraries have **41 host unit tests** covering JPEG
+parsing, malformed and truncated images, RTP/JPEG packetization, RTCP sender reports,
+incremental RTSP parsing, link supervision, HTTP query/header parsing, streaming
+multipart upload, and TCP send budgets. They run without an ESP32:
 
 ```bash
 pio test -e native
@@ -830,7 +866,7 @@ pio run -e esp32cam
 | WiFi does not connect | Use a 2.4 GHz network and verify the SSID and password in `secrets.h`. Check the serial log for the connection status. |
 | `camera init failed` or no video | Build the environment matching your board (`pio run -e <env>`), check the camera ribbon and the `CAMERA_MODEL_*` profile in `board_pins.h`, verify PSRAM/flash type on ESP32-S3, and use a stable 5 V supply. Without PSRAM the firmware streams QVGA from internal RAM; the serial log shows `OV2640 (internal)` when the fallback is active. Camera init is retried every 5 s. |
 | RTSP works but a viewer shows no frames | Try TCP transport and `rtsp://<ip>:8554/live/ch00_0`. The ESP32-CAM serves at most four RTSP sessions. |
-| MJPEG or snapshots stop responding | The HTTP server allows two clients. Disconnect unused viewers, then retry `/mjpeg` or `/jpg`. |
+| MJPEG or snapshots stop responding | The HTTP server allows four clients. Disconnect unused viewers, then retry `/mjpeg` or `/jpg`. |
 | OTA authentication fails | Use the `OTA_USERNAME` and `OTA_PASSWORD` from the local `secrets.h`. The OTA page and upload endpoint are on port `3232`. |
 | OTA upload fails or the board rolls back | Check the serial log and firmware size. The binary must fit the 1,310,720-byte OTA slot, and the partition table must match the one already flashed. |
 | WiFi drops during operation | The firmware reconnects automatically and restarts association if the link remains down for 30 seconds. Check signal strength and power stability. |

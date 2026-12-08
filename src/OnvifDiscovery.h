@@ -4,7 +4,9 @@
 
 namespace onvifdiscovery {
 
-bool begin();  // bind UDP 3702 and join the discovery multicast group
-void poll();   // drain pending Probe messages (call every loop iteration)
+bool begin();    // bind UDP 3702 and join the discovery multicast group
+void onWifiUp(); // (re)join multicast group when STA gets an IP address
+void poll();     // drain pending Probe messages
+int fd();        // UDP socket fd for select(), or -1
 
 }  // namespace onvifdiscovery

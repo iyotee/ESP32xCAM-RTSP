@@ -50,15 +50,36 @@ bool isGet(const char *request, const char *path) {
 
 // "Authorization: <scheme> <credentials>" header value, as a view into `req`.
 std::string_view authHeader(const char *req) {
-  const char *a = strstr(req, "Authorization:");
-  if (a == nullptr) return {};
-  const char *v = a + 14;
-  const char *e = strstr(v, "\r\n");
-  const size_t n = e != nullptr ? size_t(e - v) : strlen(v);
-  std::string_view s(v, n);
-  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
-  while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
-  return s;
+  size_t len = 0;
+  const char *v = httpquery::headerValue(req, "Authorization", &len);
+  return v != nullptr ? std::string_view(v, len) : std::string_view();
+}
+
+bool wantsKeepAlive(const char *req) {
+  size_t clen = 0;
+  const char *conn = httpquery::headerValue(req, "Connection", &clen);
+  if (conn != nullptr) {
+    if (clen >= 5) {
+      for (size_t i = 0; i + 5 <= clen; ++i) {
+        if ((conn[i] | 32) == 'c' && (conn[i + 1] | 32) == 'l' && (conn[i + 2] | 32) == 'o' &&
+            (conn[i + 3] | 32) == 's' && (conn[i + 4] | 32) == 'e') {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  const char *eol = strstr(req, "\r\n");
+  return eol != nullptr && eol - req >= 8 && memcmp(eol - 8, "HTTP/1.1", 8) == 0;
+}
+
+const char *connHeader(bool ka) { return ka ? "keep-alive" : "close"; }
+
+void trackFd(int fd, fd_set *set, int *maxFd) {
+  if (fd >= 0 && set != nullptr) {
+    FD_SET(fd, set);
+    if (fd > *maxFd) *maxFd = fd;
+  }
 }
 
 // Persists a framesize then applies it live; rolls back when the sensor
@@ -193,6 +214,19 @@ bool HttpMjpegServer::wantsFrames() const {
   return false;
 }
 
+void HttpMjpegServer::collectFds(fd_set *readFds, fd_set *writeFds, int *maxFd) const {
+  trackFd(listener_.fd(), readFds, maxFd);
+  if (clients_ == nullptr) return;
+  for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+    const Client &c = clients_[i];
+    if (!c.sock.valid()) continue;
+    trackFd(c.sock.fd(), readFds, maxFd);
+    if (!c.out.empty() && !c.out.isThrottled()) {
+      trackFd(c.sock.fd(), writeFds, maxFd);
+    }
+  }
+}
+
 void HttpMjpegServer::close(Client &c, const char *why) {
   if (why != nullptr && (c.mode == Mode::kStream || c.mode == Mode::kSnapshot)) {
     log_w("video client dropped: %s", why);
@@ -211,6 +245,8 @@ void HttpMjpegServer::close(Client &c, const char *why) {
   c.onvifLen = 0;
   c.onvifGot = 0;
   c.postSettings = false;
+  c.keepAlive = false;
+  c.soapAction[0] = '\0';
 }
 
 void HttpMjpegServer::acceptClients(uint32_t nowMs) {
@@ -225,12 +261,25 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
       }
     }
     if (slot == nullptr) {
+      // Reclaim an idle keep-alive slot before refusing a new connection.
+      for (size_t i = 0; i < cfg::kMaxHttpClients; ++i) {
+        Client &c = clients_[i];
+        if (c.sock.valid() && c.mode == Mode::kRequest && c.keepAlive && c.rxLen == 0 && c.out.empty()) {
+          close(c);
+          slot = &c;
+          break;
+        }
+      }
+    }
+    if (slot == nullptr) {
       net::sendSome(s, kBusy, sizeof(kBusy) - 1);
       continue;  // Socket destructor closes it
     }
     slot->sock = static_cast<net::Socket &&>(s);
     slot->mode = Mode::kRequest;
     slot->postSettings = false;
+    slot->keepAlive = false;
+    slot->soapAction[0] = '\0';
     slot->rxLen = 0;
     slot->lastSequence = 0;
     slot->sinceMs = nowMs;
@@ -240,6 +289,8 @@ void HttpMjpegServer::acceptClients(uint32_t nowMs) {
 void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSessions) {
   char response[768];
   int n = 0;
+  c.keepAlive = wantsKeepAlive(c.rx);
+  const Mode replyMode = c.keepAlive ? Mode::kKeepAliveReply : Mode::kClosing;
   // HTTP Basic protection for the web UI / MJPEG / API (settings::httpAuth).
   // POST /onvif/ stays open: NVR/ONVIF clients cannot do HTTP auth and the
   // endpoint exposes metadata only, never the video.
@@ -260,7 +311,7 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     // The JSON outgrows any comfortable stack buffer: one heap block, kept.
     static char *body = nullptr;
     if (body == nullptr) body = static_cast<char *>(memcaps::malloc(kStatusCapacity));
-    const FrameHub::Stats &t = hub.peekTotals();
+    const FrameHub::Stats t = hub.peekTotals();
     int iw = 0, ih = 0;
     frameSizeDims(int(camera::running() ? camera::frameSize() : settings::frameSize()), &iw, &ih);
     // Read once: querying the chip pauses both cores, not something to do on
@@ -307,29 +358,33 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         settings::httpAuth() ? "true" : "false", unsigned(settings::rtspPort()),
         settings::rtspPath().c_str(), iw, ih, XCAM_PIOENV, board::kName, ESP.getChipModel(),
         unsigned(ESP.getFlashChipSize()), unsigned(flashChip), unsigned(ESP.getPsramSize()), __DATE__, __TIME__);
-    c.mode = Mode::kClosing;
+    c.mode = replyMode;
     if (b <= 0 || size_t(b) >= kStatusCapacity) {
       static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
       c.out.append(e, sizeof(e) - 1);
+      c.mode = Mode::kClosing;
       return;
     }
     n = snprintf(response, sizeof(response),
-                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                  "Content-Length: %d\r\n\r\n",
-                 b);
-    if (!c.out.append(response, size_t(n)) || !c.out.append(body, size_t(b))) c.out.clear();
+                 connHeader(c.keepAlive), b);
+    if (!c.out.append(response, size_t(n)) || !c.out.append(body, size_t(b))) {
+      c.out.clear();
+      c.mode = Mode::kClosing;
+    }
     return;
   } else if (isGet(c.rx, "/ptz/home")) {
     ptz::home();
     const int b = snprintf(response + 200, sizeof(response) - 200,
                            "{\"pan\":%d,\"tilt\":%d}\n", ptz::pan(), ptz::tilt());
     n = snprintf(response, 200,
-                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                  "Content-Length: %d\r\n\r\n",
-                 b);
+                 connHeader(c.keepAlive), b);
     memcpy(response + n, response + 200, size_t(b));
     n += b;
-    c.mode = Mode::kClosing;
+    c.mode = replyMode;
   } else if (isGet(c.rx, "/ptz")) {
     const char *q = strstr(c.rx, "/ptz?");
     if (q != nullptr) {
@@ -347,12 +402,12 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
     const int b = snprintf(response + 200, sizeof(response) - 200,
                            "{\"pan\":%d,\"tilt\":%d}\n", ptz::pan(), ptz::tilt());
     n = snprintf(response, 200,
-                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                  "Content-Length: %d\r\n\r\n",
-                 b);
+                 connHeader(c.keepAlive), b);
     memcpy(response + n, response + 200, size_t(b));
     n += b;
-    c.mode = Mode::kClosing;
+    c.mode = replyMode;
   } else if (isGet(c.rx, "/flashlight")) {
     // GET /flashlight        -> {"running":bool,"on":bool}
     // GET /flashlight?on=0|1 -> sets the LED, same JSON reply
@@ -363,16 +418,46 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
                            flashlight::running() ? "true" : "false",
                            flashlight::on() ? "true" : "false");
     n = snprintf(response, 200,
-                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                  "Content-Length: %d\r\n\r\n",
-                 b);
+                 connHeader(c.keepAlive), b);
     memcpy(response + n, response + 200, size_t(b));
     n += b;
-    c.mode = Mode::kClosing;
+    c.mode = replyMode;
   } else if (startsWith(c.rx, "POST /onvif/") || startsWith(c.rx, "POST /settings")) {
     c.postSettings = startsWith(c.rx, "POST /settings");
+    c.soapAction[0] = '\0';
+    if (!c.postSettings) {
+      size_t saLen = 0;
+      const char *action = httpquery::headerValue(c.rx, "SOAPAction", &saLen);
+      if (action != nullptr && saLen > 0) {
+        if (saLen >= 2 && action[0] == '"' && action[saLen - 1] == '"') {
+          ++action;
+          saLen -= 2;
+        }
+        const size_t cp = saLen < sizeof(c.soapAction) - 1 ? saLen : sizeof(c.soapAction) - 1;
+        memcpy(c.soapAction, action, cp);
+        c.soapAction[cp] = '\0';
+      }
+    }
+    size_t clLen = 0;
+    const char *cl = httpquery::headerValue(c.rx, "Content-Length", &clLen);
+    long parsedLen = 0;
+    if (cl != nullptr && clLen > 0) {
+      char num[16];
+      const size_t cp = clLen < sizeof(num) - 1 ? clLen : sizeof(num) - 1;
+      memcpy(num, cl, cp);
+      num[cp] = '\0';
+      parsedLen = strtol(num, nullptr, 10);
+    }
+    if (parsedLen <= 0 || parsedLen > 3072) {
+      static const char bad[] = "HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+      c.out.append(bad, sizeof(bad) - 1);
+      c.mode = Mode::kClosing;
+      return;
+    }
     if (c.onvifBody == nullptr) {
-      c.onvifBody = (uint8_t *)memcaps::malloc(3072);
+      c.onvifBody = static_cast<uint8_t *>(memcaps::malloc(3072));
       if (c.onvifBody == nullptr) {
         static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
         net::sendSome(c.sock, e, sizeof(e) - 1);
@@ -380,74 +465,32 @@ void HttpMjpegServer::handleRequest(Client &c, FrameHub &hub, size_t rtspSession
         return;
       }
     }
-    const char *cl = strstr(c.rx, "Content-Length:");
-    c.onvifLen = cl != nullptr ? uint16_t(atoi(cl + 15)) : 0;
+    c.onvifLen = uint16_t(parsedLen);
     const char *he = strstr(c.rx, "\r\n\r\n");
     const size_t hdrEnd = he != nullptr ? size_t(he - c.rx) + 4 : c.rxLen;
     size_t already = c.rxLen > hdrEnd ? c.rxLen - hdrEnd : 0;
-    if (already > 3072) already = 3072;
+    if (already > c.onvifLen) already = c.onvifLen;
     memcpy(c.onvifBody, c.rx + hdrEnd, already);
     c.onvifGot = uint16_t(already);
     c.rxLen = 0;
     c.mode = Mode::kOnvifRx;
+    c.sinceMs = millis();
     return;
   } else if (isGet(c.rx, "/favicon.ico")) {
-    static const char e[] = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
-    c.out.append(e, sizeof(e) - 1);
-    c.mode = Mode::kClosing;
+    n = snprintf(response, sizeof(response),
+                 "HTTP/1.1 204 No Content\r\nConnection: %s\r\n\r\n", connHeader(c.keepAlive));
+    c.out.append(response, size_t(n));
+    c.mode = replyMode;
     return;
   } else if (isGet(c.rx, "/logview")) {
-    // Standalone log console: auto-refreshes /logs every 2 s.
-    static const char page[] = R"rawliteral(
-<!DOCTYPE html><html lang="fr"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ESP32xCAM // LOGS</title>
-<style>
-body{margin:0;background:#04060a;color:#9fe8c0;font:12px/1.55 ui-monospace,Consolas,monospace;display:flex;flex-direction:column;height:100vh}
-header{display:flex;align-items:center;gap:10px;padding:8px 14px;border-bottom:1px solid rgba(34,211,238,.25);background:#070b12;flex-wrap:wrap}
-h1{font-size:11px;letter-spacing:.25em;color:#22d3ee;margin:0;font-weight:700}
-button,a{font:inherit;font-size:10px;letter-spacing:.15em;text-transform:uppercase;color:#67e8f9;background:transparent;border:1px solid rgba(34,211,238,.35);border-radius:4px;padding:6px 12px;cursor:pointer;text-decoration:none}
-button:hover,a:hover{border-color:#22d3ee;color:#fff}
-#stat{margin-left:auto;font-size:9px;color:#5b7a8c;letter-spacing:.15em}
-#wrap{flex:1;overflow:auto;padding:10px 14px}
-.lE{color:#ff7b72}.lW{color:#fbbf24}.lI{color:#9fe8c0}.lD{color:#5b7a8c}.lV{color:#5b7a8c}
-</style></head><body>
-<header><h1>ESP32xCAM // CONSOLE</h1>
-<button id="pause">Pause</button><button id="clear">Effacer</button>
-<a href="/">&#8592; UPLINK</a><span id="stat">live</span></header>
-<div id="wrap"><pre id="log"></pre></div>
-<script>
-var log=document.getElementById('log'),paused=false,t=null,n=0;
-function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
-function paint(t){
-  var cls=function(s){
-    if(/\[E\]/.test(s))return'lE';if(/\[W\]/.test(s))return'lW';
-    if(/\[I\]/.test(s))return'lI';if(/\[D\]/.test(s)||/\[V\]/.test(s))return'lD';return''};
-  return t.split('\n').map(function(s){var c=cls(s);return c?'<span class="'+c+'">'+esc(s)+'</span>':esc(s)}).join('\n');
-}
-function pull(){
-  fetch('/logs',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){
-    if(paused)return;n++;document.getElementById('stat').textContent='live · '+n+' polls';
-    log.innerHTML=paint(t||'(vide)');
-    window.scrollTo(0,document.body.scrollHeight);
-    document.getElementById('wrap').scrollTop=document.getElementById('wrap').scrollHeight;
-  }).catch(function(){document.getElementById('stat').textContent='erreur fetch';});
-}
-pull();t=setInterval(pull,2000);
-document.getElementById('pause').onclick=function(){
-  paused=!paused;this.textContent=paused?'Reprendre':'Pause';
-  document.getElementById('stat').textContent=paused?'en pause':'live';
-};
-document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(pull)};
-</script></body></html>
-)rawliteral";
+    // Standalone log console (gzipped in PROGMEM).
     const int hn = snprintf(response, sizeof(response),
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                            "Cache-Control: no-store\r\nConnection: close\r\n"
-                            "Content-Length: %u\r\n\r\n",
-                            unsigned(sizeof(page) - 1));
+                            "Content-Encoding: gzip\r\nCache-Control: no-store\r\n"
+                            "Connection: close\r\nContent-Length: %u\r\n\r\n",
+                            unsigned(sizeof(kLogViewHtmlGz)));
     c.out.append(response, size_t(hn));
-    c.out.append(page, sizeof(page) - 1);
+    c.out.appendExternal(kLogViewHtmlGz, sizeof(kLogViewHtmlGz));
     c.mode = Mode::kClosing;
     return;
   } else if (isGet(c.rx, "/logs")) {
@@ -455,41 +498,64 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     char clv[8];
     if (httpquery::param(c.rx, "clear", clv, sizeof(clv)) != nullptr && atoi(clv) != 0) {
       logcap::clear();
-      static const char ok[] = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
-                              "Connection: close\r\nContent-Length: 2\r\n\r\nok";
-      c.out.append(ok, sizeof(ok) - 1);
-      c.mode = Mode::kClosing;
+      n = snprintf(response, sizeof(response),
+                   "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
+                   "Connection: %s\r\nContent-Length: 2\r\n\r\nok",
+                   connHeader(c.keepAlive));
+      c.out.append(response, size_t(n));
+      c.mode = replyMode;
       return;
     }
-    static uint8_t *logBuf = nullptr;
-    if (logBuf == nullptr) logBuf = (uint8_t *)memcaps::malloc(24 * 1024 + 1);
+    // Per-request buffer: avoids sharing a static buffer across concurrent
+    // /logs clients; small incremental replies go straight into c.out and free
+    // immediately.
+    uint8_t *logBuf = static_cast<uint8_t *>(memcaps::malloc(24 * 1024 + 1));
     if (logBuf == nullptr) {
       static const char e[] = "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
       c.out.append(e, sizeof(e) - 1);
+      c.mode = Mode::kClosing;
     } else {
-      // ?since=N returns only bytes appended after position N (incremental
-      // polling for the on-page console); X-Log-Pos carries the cursor.
       char sv[12];
       uint32_t pos = logcap::total();
       const bool inc = httpquery::param(c.rx, "since", sv, sizeof(sv)) != nullptr;
       const size_t bl = inc
           ? logcap::dumpSince(reinterpret_cast<char *>(logBuf), 24 * 1024,
-                              uint32_t(atoi(sv)), &pos)
+                              uint32_t(strtoul(sv, nullptr, 10)), &pos)
           : logcap::dump(reinterpret_cast<char *>(logBuf), 24 * 1024);
       const int hn = snprintf(response, sizeof(response),
                               "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                               "Cache-Control: no-store\r\nX-Log-Pos: %lu\r\n"
-                              "Connection: close\r\nContent-Length: %u\r\n\r\n",
-                              (unsigned long)pos, unsigned(bl));
+                              "Connection: %s\r\nContent-Length: %u\r\n\r\n",
+                              (unsigned long)pos, connHeader(c.keepAlive), unsigned(bl));
       c.out.append(response, size_t(hn));
-      c.out.appendExternal(logBuf, bl);
+      if (bl <= c.out.room()) {
+        c.out.append(logBuf, bl);
+        memcaps::free(logBuf);
+      } else {
+        c.out.appendExternal(logBuf, bl);
+        c.ownedBody = logBuf;  // freed once flushed
+      }
+      c.mode = replyMode;
     }
-    c.mode = Mode::kClosing;
     return;
   } else if (isGet(c.rx, "/snap")) {
-    // Grab one fresh frame and store it on the SPIFFS partition.
-    CameraFrame fb = camera::grab();
-    if (!fb || !camera::running()) {
+    // Reuse a fresh frame from FrameHub when streaming so we do not steal a DMA
+    // buffer; fall back to a direct grab when idle.
+    FrameRef ref = hub.latestSnapshot();
+    CameraFrame fb;
+    const uint8_t *jpgData = nullptr;
+    size_t jpgLen = 0;
+    if (ref) {
+      jpgData = ref->data;
+      jpgLen = ref->length;
+    } else if (camera::running()) {
+      fb = camera::grab();
+      if (fb) {
+        jpgData = fb->buf;
+        jpgLen = fb->len;
+      }
+    }
+    if (jpgData == nullptr || jpgLen == 0) {
       static const char e[] = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
       c.out.append(e, sizeof(e) - 1);
       c.mode = Mode::kClosing;
@@ -512,17 +578,19 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       c.mode = Mode::kClosing;
       return;
     }
-    const size_t written = f.write(fb->buf, fb->len);
+    const size_t written = f.write(jpgData, jpgLen);
     f.close();
+    fb.release();
+    ref.reset();
     const int b = snprintf(response + 200, sizeof(response) - 200,
                            "{\"saved\":\"%s\",\"size\":%u}\n", name + 1, unsigned(written));
     n = snprintf(response, 200,
-                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                  "Content-Length: %d\r\n\r\n",
-                 b);
+                 connHeader(c.keepAlive), b);
     memcpy(response + n, response + 200, size_t(b));
     n += b;
-    c.mode = Mode::kClosing;
+    c.mode = replyMode;
   } else if (isGet(c.rx, "/files")) {
     // JSON list of JPEG snapshots stored on SPIFFS.
     char body[1400];
@@ -765,14 +833,15 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
       n = snprintf(response, sizeof(response),
                    "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"
                    "Connection: close\r\nContent-Length: 13\r\n\r\n{\"ok\":false}");
+      c.mode = Mode::kClosing;
     } else {
       n = snprintf(response, sizeof(response),
-                   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n"
+                   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: %s\r\n"
                    "Content-Length: %u\r\n\r\n",
-                   unsigned(bl));
+                   connHeader(c.keepAlive), unsigned(bl));
       c.out.append(response, size_t(n));
       c.out.append(body, bl);
-      c.mode = Mode::kClosing;
+      c.mode = replyMode;
       return;
     }
   } else if (isGet(c.rx, "/mjpeg")) {
@@ -786,16 +855,15 @@ document.getElementById('clear').onclick=function(){fetch('/logs?clear=1').then(
     c.mode = Mode::kSnapshot;  // headers go out with the frame (Content-Length)
     return;
   } else if (isGet(c.rx, "/")) {
-    // Full control page from PROGMEM: header first, page bytes zero-copy as the
-    // outbox's external span (must stay valid until flushed -> static storage).
+    // Full control page gzipped in PROGMEM: header first, bytes zero-copy as the
+    // outbox's external span (static storage stays valid until flushed).
     const int hn = snprintf(response, sizeof(response),
                             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-                            "Cache-Control: no-store\r\nConnection: close\r\n"
-                            "Content-Length: %u\r\n\r\n",
-                            unsigned(sizeof(kIndexHtml) - 1));
+                            "Content-Encoding: gzip\r\nCache-Control: no-store\r\n"
+                            "Connection: close\r\nContent-Length: %u\r\n\r\n",
+                            unsigned(sizeof(kIndexHtmlGz)));
     c.out.append(response, size_t(hn));
-    c.out.appendExternal(reinterpret_cast<const uint8_t *>(kIndexHtml),
-                         sizeof(kIndexHtml) - 1);
+    c.out.appendExternal(kIndexHtmlGz, sizeof(kIndexHtmlGz));
     c.mode = Mode::kClosing;
     return;
   } else {
@@ -866,69 +934,68 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
     }
     if (collecting) c.rxLen += r.bytes;
     if (onvifRx) c.onvifGot += uint16_t(r.bytes);
+    c.sinceMs = nowMs;
   }
 
-  if (c.mode == Mode::kOnvifRx && c.onvifLen > 0 && c.onvifGot >= c.onvifLen) {
-    if (c.postSettings) {
-      // POST /settings: flat JSON settings backup -> apply everything live.
-      const bool ok = settings::importJson(reinterpret_cast<const char *>(c.onvifBody), c.onvifLen);
-      if (ok) {
-        camera::setFrameSize(settings::frameSize());
-        camera::setQuality(settings::jpegQuality());
-        camera::applyImage();
-        ptz::end();
-        ptz::begin(false);
-        if (rtspRebind_) rtspRebind_();
-      }
-      char body[1536];
-      const size_t bl = settingsJson(body, sizeof(body));
-      char resp[768];
-      const char *status = ok ? "200 OK" : "400 Bad Request";
-      const int hn = snprintf(resp, sizeof(resp),
-                              "HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
-                              "Connection: close\r\nContent-Length: %u\r\n\r\n",
-                              status, ok ? unsigned(bl) : 13u);
-      c.out.append(resp, size_t(hn));
-      if (ok) {
-        c.out.append(body, bl);
+  if (c.mode == Mode::kOnvifRx) {
+    if (c.onvifGot >= c.onvifLen) {
+      if (c.postSettings) {
+        // POST /settings: flat JSON settings backup -> apply everything live.
+        const bool ok = settings::importJson(reinterpret_cast<const char *>(c.onvifBody), c.onvifLen);
+        if (ok) {
+          camera::setFrameSize(settings::frameSize());
+          camera::setQuality(settings::jpegQuality());
+          camera::applyImage();
+          ptz::end();
+          ptz::begin(false);
+          if (rtspRebind_) rtspRebind_();
+        }
+        char body[1536];
+        const size_t bl = settingsJson(body, sizeof(body));
+        char resp[256];
+        const char *status = ok ? "200 OK" : "400 Bad Request";
+        const int hn = snprintf(resp, sizeof(resp),
+                                "HTTP/1.1 %s\r\nContent-Type: application/json\r\n"
+                                "Connection: %s\r\nContent-Length: %u\r\n\r\n",
+                                status, connHeader(c.keepAlive), ok ? unsigned(bl) : 13u);
+        c.out.append(resp, size_t(hn));
+        if (ok) {
+          c.out.append(body, bl);
+        } else {
+          static const char bad[] = "{\"ok\":false}";
+          c.out.append(bad, sizeof(bad) - 1);
+        }
+        c.mode = c.keepAlive ? Mode::kKeepAliveReply : Mode::kClosing;
       } else {
-        static const char bad[] = "{\"ok\":false}";
-        c.out.append(bad, sizeof(bad) - 1);
+        char *soap = static_cast<char *>(memcaps::malloc(4096));
+        if (soap == nullptr) {
+          close(c);
+          return;
+        }
+        const size_t rn = onvif::handle(c.soapAction[0] ? c.soapAction : nullptr,
+                                        c.onvifBody, c.onvifLen, soap, 3800);
+        if (rn == 0) {
+          memcaps::free(soap);
+          static const char err[] =
+              "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+          c.out.append(err, sizeof(err) - 1);
+          c.mode = Mode::kClosing;
+        } else {
+          char hdr[192];
+          const int hn = snprintf(hdr, sizeof(hdr),
+                                  "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n"
+                                  "Connection: %s\r\nContent-Length: %u\r\n\r\n",
+                                  connHeader(c.keepAlive), unsigned(rn));
+          c.out.append(hdr, size_t(hn));
+          c.out.append(soap, rn);
+          memcaps::free(soap);
+          c.mode = c.keepAlive ? Mode::kKeepAliveReply : Mode::kClosing;
+        }
       }
-      c.mode = Mode::kClosing;
+    } else if (nowMs - c.sinceMs > kRequestTimeoutMs) {
+      close(c, "post body timeout");
       return;
     }
-    const char *action = strstr(c.rx, "SOAPAction:");
-    char actBuf[96] = "";
-    if (action != nullptr) {
-      const char *q1 = strchr(action + 10, '"');
-      const char *q2 = q1 != nullptr ? strchr(q1 + 1, '"') : nullptr;
-      if (q1 != nullptr && q2 != nullptr && q2 - q1 - 1 < int(sizeof(actBuf))) {
-        memcpy(actBuf, q1 + 1, size_t(q2 - q1 - 1));
-      }
-    }
-    // Render the SOAP body into a scratch buffer, then send headers+body.
-    static uint8_t *soap = nullptr;
-    if (soap == nullptr) soap = (uint8_t *)memcaps::malloc(6144);
-    if (soap == nullptr) { close(c); return; }
-    const size_t rn = onvif::handle(actBuf[0] ? actBuf : nullptr,
-                                    c.onvifBody, c.onvifLen, (char *)soap, 3800);
-    if (rn == 0) {
-      static const char err[] =
-          "HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
-      c.out.append(err, sizeof(err) - 1);
-      c.mode = Mode::kClosing;
-      return;
-    }
-    char hdr[192];
-    const int hn = snprintf(hdr, sizeof(hdr),
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/soap+xml\r\n"
-                            "Connection: close\r\nContent-Length: %u\r\n\r\n",
-                            unsigned(rn));
-    c.out.append(hdr, size_t(hn));
-    c.out.append(soap, rn);
-    c.mode = Mode::kClosing;
-    return;
   }
 
   if (c.mode == Mode::kRequest) {
@@ -965,7 +1032,19 @@ void HttpMjpegServer::pollClient(Client &c, uint32_t nowMs, FrameHub &hub, size_
       close(c, "tcp send stall/error");
       return;
     case net::FlushResult::kDone:
-      if (c.mode == Mode::kClosing) close(c);
+      if (c.mode == Mode::kClosing) {
+        close(c);
+      } else if (c.mode == Mode::kKeepAliveReply) {
+        memcaps::free(c.ownedBody);
+        c.ownedBody = nullptr;
+        c.mode = Mode::kRequest;
+        c.rxLen = 0;
+        c.sinceMs = nowMs;
+        c.postSettings = false;
+        c.onvifLen = 0;
+        c.onvifGot = 0;
+        c.soapAction[0] = '\0';
+      }
       break;
     case net::FlushResult::kPending:
       break;

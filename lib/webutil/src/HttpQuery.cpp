@@ -65,4 +65,36 @@ bool isRecoveryRequest(const char *request) {
   return false;
 }
 
+const char *headerValue(const char *request, const char *name, size_t *valueLen) {
+  if (request == nullptr || name == nullptr || *name == '\0') return nullptr;
+  const size_t nlen = strlen(name);
+  const char *p = strstr(request, "\r\n");
+  if (p == nullptr) return nullptr;
+  p += 2;
+  while (*p != '\0' && !(p[0] == '\r' && p[1] == '\n')) {
+    const char *eol = strstr(p, "\r\n");
+    const size_t lineLen = eol != nullptr ? size_t(eol - p) : strlen(p);
+    if (lineLen > nlen && p[nlen] == ':') {
+      bool match = true;
+      for (size_t i = 0; i < nlen; ++i) {
+        if (tolower(static_cast<unsigned char>(p[i])) != tolower(static_cast<unsigned char>(name[i]))) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        const char *v = p + nlen + 1;
+        const char *end = p + lineLen;
+        while (v < end && (*v == ' ' || *v == '\t')) ++v;
+        while (end > v && (end[-1] == ' ' || end[-1] == '\t')) --end;
+        if (valueLen != nullptr) *valueLen = size_t(end - v);
+        return v;
+      }
+    }
+    if (eol == nullptr) break;
+    p = eol + 2;
+  }
+  return nullptr;
+}
+
 }  // namespace httpquery

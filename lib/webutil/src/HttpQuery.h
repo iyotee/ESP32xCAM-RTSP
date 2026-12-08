@@ -14,5 +14,9 @@ bool has(const char *request, const char *name);
 // The unauthenticated recovery paths: GET /settings whose whole query is
 // "factory=1" or "authreset=1". Nothing else may ride along.
 bool isRecoveryRequest(const char *request);
+// Case-insensitive lookup of an HTTP header's value inside a NUL-terminated
+// request header block (`request`). Returns pointer to the trimmed value start
+// and sets `valueLen` (up to CR/LF, excluding trailing OWSP), or nullptr.
+const char *headerValue(const char *request, const char *name, size_t *valueLen = nullptr);
 
 }  // namespace httpquery

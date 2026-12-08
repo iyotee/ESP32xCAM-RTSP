@@ -23,6 +23,13 @@ class RtspSession {
  public:
   bool active() const { return sock_.valid(); }
   bool playing() const { return active() && state_ == State::kPlaying; }
+  int socketFd() const { return sock_.fd(); }
+  bool wantsWrite() const {
+    return active() && !out_.isThrottled() && (!out_.empty() || (playing() && transport_.tcp && packetizer_.hasNext()));
+  }
+  bool hasPendingUdp() const {
+    return playing() && !transport_.tcp && (packetizer_.hasNext() || udpPending_ != 0);
+  }
 
   void open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs);
   // `lost`: the peer stopped cooperating, drop its queued data at once.
@@ -37,12 +44,15 @@ class RtspSession {
   enum class State : uint8_t { kInit, kReady, kPlaying };
 
   static constexpr size_t kRxCapacity = 1024;
-  static constexpr size_t kTxCapacity = 8 * 1024;
+  static constexpr size_t kTxCapacityPsram = 16 * 1024;
+  static constexpr size_t kTxCapacityDram = 8 * 1024;
   static constexpr size_t kMaxResponse = 1024;
   static constexpr size_t kMaxPacket = rtpjpeg::kRtpHeaderSize + 1400;
   // Interleaved video: outbox refills per poll while the socket keeps accepting.
-  static constexpr size_t kMaxFillsPerPoll = 4;
+  static constexpr size_t kMaxFillsPerPoll = 12;
   static constexpr uint32_t kSenderReportIntervalMs = 5000;
+  static constexpr uint32_t kUdpFrameStallMs = 150;
+  static constexpr uint64_t kUdpPacketSpacingUs = 350;
 
   void receive(uint32_t nowMs);
   void processRequests(uint32_t nowMs, uint64_t nowUs, const RtspShared &shared);
@@ -67,10 +77,10 @@ class RtspSession {
   net::Socket sock_;
   net::SendBoost boost_;
   sockaddr_in peer_ = {};
-  char rx_[kRxCapacity];
+  char rx_[kRxCapacity] = {};
   size_t rxLen_ = 0;
   size_t skip_ = 0;  // remainder of an incoming interleaved frame to discard
-  net::Outbox<kTxCapacity> out_;
+  net::DynOutbox out_;
   bool closeAfterFlush_ = false;
   uint32_t lastActivityMs_ = 0;
 
@@ -84,9 +94,10 @@ class RtspSession {
   uint32_t rtpBase_ = 0;
   FrameRef frame_;
   uint32_t lastSequence_ = 0;
-  uint8_t udpPacket_[kMaxPacket];
+  uint8_t udpPacket_[kMaxPacket] = {};
   size_t udpPending_ = 0;
   uint32_t udpStallSinceMs_ = 0;
+  uint64_t lastUdpTxUs_ = 0;
   uint32_t packetCount_ = 0;
   uint32_t octetCount_ = 0;
   uint32_t lastSenderReportMs_ = 0;

@@ -1,6 +1,6 @@
-// Minimal non-blocking HTTP/1.1 server: "/" status page, "/mjpeg" multipart
-// stream and "/jpg" single snapshot. Frames come from the shared FrameHub and
-// are sent zero-copy; a browser never blocks the RTSP clients.
+// Non-blocking HTTP/1.1 server: "/" control UI (gzipped), "/mjpeg" multipart
+// stream, "/jpg" snapshot, "/status" & "/logs" telemetry, "/ptz", "/settings",
+// and "/onvif/*" SOAP endpoints. Frames come from FrameHub zero-copy.
 #pragma once
 
 #include <stddef.h>
@@ -23,17 +23,19 @@ class HttpMjpegServer {
   void poll(uint32_t nowMs, FrameHub &hub, size_t rtspSessions);
   bool wantsFrames() const;
 
+  void collectFds(fd_set *readFds, fd_set *writeFds, int *maxFd) const;
+
  private:
-  enum class Mode : uint8_t { kRequest, kStream, kSnapshot, kClosing, kOnvifRx };
+  enum class Mode : uint8_t { kRequest, kStream, kSnapshot, kClosing, kKeepAliveReply, kOnvifRx };
 
   struct Client {
     net::Socket sock;
     net::SendBoost boost;  // /mjpeg connections only
-    uint8_t *ownedBody = nullptr;  // heap response body, freed on close
+    uint8_t *ownedBody = nullptr;  // heap response body, freed after flush / on close
     Mode mode = Mode::kRequest;
-    char rx[512];
+    char rx[1024] = {};
     size_t rxLen = 0;
-    net::Outbox<4096> out;  // SOAP replies fit (~3.8 KB)
+    net::Outbox<4608> out;  // SOAP replies (~3.8 KB) & incremental logs fit inline
     FrameRef frame;
     uint32_t lastSequence = 0;
     uint32_t sinceMs = 0;
@@ -41,6 +43,8 @@ class HttpMjpegServer {
     uint16_t onvifLen = 0;
     uint16_t onvifGot = 0;
     bool postSettings = false;  // POST body is a settings JSON, not ONVIF SOAP
+    bool keepAlive = false;
+    char soapAction[96] = {};
   };
 
   void acceptClients(uint32_t nowMs);
@@ -50,7 +54,7 @@ class HttpMjpegServer {
   void close(Client &c, const char *why = nullptr);
 
   net::Socket listener_;
-  // Heap-allocated (PSRAM when present): four ~5 KB client slots would
+  // Heap-allocated (PSRAM when present): four ~6 KB client slots would
   // otherwise overflow the classic ESP32's .bss segment.
   Client *clients_ = nullptr;
   std::function<bool()> rtspRebind_;

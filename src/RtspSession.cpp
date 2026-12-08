@@ -1,5 +1,4 @@
-#include "RtspSession.h"
-
+#include <Arduino.h>
 #include <esp32-hal-log.h>
 #include <esp_random.h>
 #include <stdio.h>
@@ -7,16 +6,18 @@
 
 #include "Auth.h"
 #include "Rtcp.h"
+#include "RtspSession.h"
 #include "Settings.h"
 #include "WifiLink.h"
 #include "config.h"
+#include "mem_caps.h"
 
 namespace {
 
 constexpr const char *kTrack = "track1";
 constexpr size_t kMaxUri = 200;
 constexpr size_t kMaxSdp = 512;
-constexpr size_t kMaxRtspPacketsPerPoll = 6;  // fairness between sessions (UDP)
+constexpr size_t kMaxUdpPacketsPerBurst = 2;  // paced to avoid WiFi TX queue drops
 
 int svLen(std::string_view v, size_t max) { return int(v.size() < max ? v.size() : max); }
 
@@ -29,16 +30,22 @@ rtsp::UriTarget classify(std::string_view uri) {
 
 void RtspSession::open(net::Socket sock, const sockaddr_in &peer, uint32_t nowMs) {
   boost_.release();
+  const size_t txCap = memcaps::hasPsram() ? kTxCapacityPsram : kTxCapacityDram;
+  if (!out_.allocate(txCap)) {
+    log_e("RTSP client rejected: cannot allocate %u B outbox", unsigned(txCap));
+    sock.reset();
+    return;
+  }
   sock_ = static_cast<net::Socket &&>(sock);
   peer_ = peer;
   rxLen_ = 0;
   skip_ = 0;
-  out_.clear();
   closeAfterFlush_ = false;
   lastActivityMs_ = nowMs;
   state_ = State::kInit;
   sessionId_[0] = '\0';
   dropFrame();
+  lastUdpTxUs_ = 0;
   packetCount_ = 0;
   char ip[16];
   net::formatIp(peer_.sin_addr.s_addr, ip, sizeof(ip));
@@ -54,7 +61,7 @@ void RtspSession::close(const char *reason, bool lost) {
   sock_.reset();
   boost_.release();
   dropFrame();
-  out_.clear();
+  out_.release();
   state_ = State::kInit;
 }
 
@@ -69,17 +76,14 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
   if (!active()) return;
   processRequests(nowMs, nowUs, shared);
   if (!active()) return;
-  // The outbox holds only a few packets: as long as the socket takes all of it,
-  // refill and send again instead of waiting for the next loop turn.
+  // Refill and flush while the socket keeps accepting so a full frame leaves
+  // without stalling behind loop ticks.
   for (size_t pass = 1;; ++pass) {
     if (playing() && !closeAfterFlush_) {
       stream(nowMs, nowUs, hub, shared);
       if (!active()) return;
     }
     const bool queued = !out_.empty();
-    // Interleaved (TCP) sessions carry the video in this outbox: tolerate long
-    // backpressure like the MJPEG server does, or a crowded WiFi link kills the
-    // stream outright. Control-only traffic still uses the tight timeout.
     const uint32_t stallMs = playing() ? 10000 : cfg::kSendStallTimeoutMs;
     const net::FlushResult result = out_.flush(sock_, nowMs, stallMs, boost_.allowance(sock_));
     if (result == net::FlushResult::kFailed) {
@@ -93,8 +97,6 @@ void RtspSession::poll(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rtsp
     const bool interleavedVideo = playing() && transport_.tcp;
     if (result != net::FlushResult::kDone || !queued || !interleavedVideo || pass >= kMaxFillsPerPoll) break;
   }
-  // A TCP session that is playing is supervised by the send stall detection;
-  // every other state relies on client traffic (requests, RTCP receiver reports).
   const bool supervisedBySend = playing() && transport_.tcp;
   if (!supervisedBySend && nowMs - lastActivityMs_ > cfg::kClientIdleTimeoutMs) close("idle timeout", true);
 }
@@ -127,7 +129,6 @@ void RtspSession::processRequests(uint32_t nowMs, uint64_t nowUs, const RtspShar
     const rtsp::ParseStatus st = rtsp::parseMessage(rx_, rxLen_, kRxCapacity, m);
     if (st == rtsp::ParseStatus::kIncomplete) return;
     if (st == rtsp::ParseStatus::kInvalid || st == rtsp::ParseStatus::kTooLarge) {
-      // The byte stream cannot be resynchronized: answer and hang up.
       respondRaw(st == rtsp::ParseStatus::kInvalid ? 400 : 413,
                  st == rtsp::ParseStatus::kInvalid ? "Bad Request" : "Request Entity Too Large");
       closeAfterFlush_ = true;
@@ -148,7 +149,7 @@ void RtspSession::processRequests(uint32_t nowMs, uint64_t nowUs, const RtspShar
 void RtspSession::respond(const rtsp::Message &m, int code, const char *reason, const char *headers,
                           const char *body, size_t bodyLen) {
   uint8_t *p = out_.reserve(kMaxResponse);
-  if (p == nullptr) {  // cannot happen: processRequests() checks room first
+  if (p == nullptr) {
     close("response buffer full");
     return;
   }
@@ -228,7 +229,6 @@ void RtspSession::handle(const rtsp::Message &m, uint64_t nowUs, const RtspShare
   }
 }
 
-
 void RtspSession::handleDescribe(const rtsp::Message &m) {
   if (classify(m.uri) != rtsp::UriTarget::kStream) {
     respond(m, 404, "Not Found");
@@ -236,7 +236,6 @@ void RtspSession::handleDescribe(const rtsp::Message &m) {
   }
   char ip[16];
   localIp(ip, sizeof(ip));
-  // Minimal, exact SDP (RFC 4566 / RFC 2435): nothing a player cannot use.
   char sdp[kMaxSdp];
   const int sdpLen = snprintf(sdp, sizeof(sdp),
                               "v=0\r\n"
@@ -290,7 +289,6 @@ void RtspSession::handleSetup(const rtsp::Message &m, const RtspShared &shared) 
     udpRtcpDest_.sin_port = htons(t.clientRtcpPort);
   }
   if (sessionId_[0] == '\0') snprintf(sessionId_, sizeof(sessionId_), "%08X", unsigned(esp_random()));
-  // Random SSRC, sequence and timestamp origin (RFC 3550 5.1).
   packetizer_ = rtpjpeg::RtpJpegPacketizer(esp_random(), uint16_t(esp_random()), cfg::kRtpMaxPayload);
   rtpBase_ = esp_random();
   packetCount_ = 0;
@@ -336,7 +334,6 @@ void RtspSession::handlePlay(const rtsp::Message &m, uint64_t nowUs) {
   }
 }
 
-
 void RtspSession::dropFrame() {
   packetizer_.abort();  // first: the packetizer points into the slot
   frame_.reset();
@@ -360,16 +357,12 @@ void RtspSession::stream(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rt
   }
 
   if (transport_.tcp) {
-    // Interleaved: "$" + channel + length, then the RTP packet, straight into
-    // the outbox. Only whole packets are queued, so a partial socket write
-    // never breaks the framing.
     for (;;) {
-      // Keep room for a response while a request is waiting (e.g. TEARDOWN).
       const size_t reserveForReply = rxLen_ != 0 ? kMaxResponse : 0;
       if (out_.room() < 4 + packetizer_.maxPacketSize() + reserveForReply) return;
       if (!packetizer_.hasNext() && !nextFrame(hub)) return;
       uint8_t *p = out_.reserve(4 + packetizer_.maxPacketSize());
-      if (p == nullptr) return;  // socket busy: resume on next poll
+      if (p == nullptr) return;
       const size_t n = packetizer_.next(p + 4, packetizer_.maxPacketSize());
       p[0] = '$';
       p[1] = transport_.rtpChannel;
@@ -381,9 +374,11 @@ void RtspSession::stream(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rt
     }
   }
 
-  // UDP: a datagram refused by lwIP (out of buffers) is retried as-is; if the
-  // stack stays congested the rest of the frame is dropped.
-  for (size_t sent = 0; sent < kMaxRtspPacketsPerPoll; ++sent) {
+  // UDP: pace small bursts so we do not overrun the ESP32 WiFi TX queue
+  // (losing 1 of ~46 packets invalidates an entire RFC 2435 JPEG frame).
+  if (lastUdpTxUs_ != 0 && nowUs - lastUdpTxUs_ < kUdpPacketSpacingUs) return;
+
+  for (size_t sent = 0; sent < kMaxUdpPacketsPerBurst; ++sent) {
     if (udpPending_ == 0) {
       if (!packetizer_.hasNext() && !nextFrame(hub)) return;
       udpPending_ = packetizer_.next(udpPacket_, sizeof(udpPacket_));
@@ -392,18 +387,19 @@ void RtspSession::stream(uint32_t nowMs, uint64_t nowUs, FrameHub &hub, const Rt
     const net::IoResult r = net::sendTo(*shared.udpRtp, udpPacket_, udpPending_, udpRtpDest_);
     if (r.status == net::IoStatus::kWouldBlock) {
       if (udpStallSinceMs_ == 0) udpStallSinceMs_ = nowMs | 1;
-      if (nowMs - udpStallSinceMs_ > cfg::kSendStallTimeoutMs / 3) {
-        dropFrame();  // the receiver discards the incomplete frame
+      if (nowMs - udpStallSinceMs_ > kUdpFrameStallMs) {
+        dropFrame();
         udpStallSinceMs_ = 0;
       }
       return;
     }
     udpStallSinceMs_ = 0;
+    lastUdpTxUs_ = nowUs;
     if (r.status == net::IoStatus::kOk) {
       ++packetCount_;
       octetCount_ += uint32_t(udpPending_ - rtpjpeg::kRtpHeaderSize);
     }
-    udpPending_ = 0;  // a hard error drops the packet, like the network would
+    udpPending_ = 0;
   }
 }
 
@@ -421,7 +417,7 @@ void RtspSession::sendSenderReport(uint32_t nowMs, uint64_t nowUs, const RtspSha
 
   if (transport_.tcp) {
     uint8_t *p = out_.reserve(4 + rtpjpeg::kMaxRtcpSize);
-    if (p == nullptr) return;  // try again on the next poll
+    if (p == nullptr) return;
     const size_t n = rtpjpeg::buildSenderReport(p + 4, rtpjpeg::kMaxRtcpSize, sr, cname);
     p[0] = '$';
     p[1] = transport_.rtcpChannel;
@@ -435,4 +431,3 @@ void RtspSession::sendSenderReport(uint32_t nowMs, uint64_t nowUs, const RtspSha
   }
   lastSenderReportMs_ = nowMs;
 }
-

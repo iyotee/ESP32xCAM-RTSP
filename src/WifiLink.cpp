@@ -4,6 +4,7 @@
 #include <esp_mac.h>
 
 #include "LinkWatch.h"
+#include "OnvifDiscovery.h"
 #include "Supervisor.h"
 #include "config.h"
 
@@ -17,6 +18,7 @@ void onEvent(arduino_event_id_t event, arduino_event_info_t info) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       gConnected = true;
+      onvifdiscovery::onWifiUp();
       log_i("WiFi connected, IP %s, RSSI %d dBm", IPAddress(info.got_ip.ip_info.ip.addr).toString().c_str(),
             WiFi.RSSI());
       break;

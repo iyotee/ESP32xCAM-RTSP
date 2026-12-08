@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <driver/ledc.h>
+#include <math.h>
 
 #include "Settings.h"
 #include "config.h"
@@ -9,7 +10,6 @@
 namespace ptz {
 namespace {
 
-constexpr int kHomeDeg = cfg::kServoHomeDeg;
 constexpr ledc_timer_bit_t kDutyResolution = LEDC_TIMER_14_BIT;
 // The camera XCLK owns LEDC_TIMER_0/LEDC_CHANNEL_0 on ESP32/S2; keep the
 // servos on timer 1 and channels 1/2 so the two never fight over a timer.
@@ -17,34 +17,48 @@ constexpr ledc_timer_t kTimer = LEDC_TIMER_1;
 constexpr ledc_channel_t kPanChannel = LEDC_CHANNEL_1;
 constexpr ledc_channel_t kTiltChannel = LEDC_CHANNEL_2;
 constexpr ledc_mode_t kMode = LEDC_LOW_SPEED_MODE;
+constexpr uint32_t kServoRefreshMs = 20;  // 50 Hz servo frame period
 
 bool gRunning = false;
 bool gPanAttached = false;
 bool gTiltAttached = false;
-int gPanDeg = kHomeDeg;
-int gTiltDeg = kHomeDeg;
+float gPanDegF = float(cfg::kServoHomeDeg);
+float gTiltDegF = float(cfg::kServoHomeDeg);
+int gHomePanDeg = cfg::kServoHomeDeg;
+int gHomeTiltDeg = cfg::kServoHomeDeg;
+uint32_t gLastPanDuty = UINT32_MAX;
+uint32_t gLastTiltDuty = UINT32_MAX;
 float gVelPan = 0.0f;   // ONVIF space -1..1
 float gVelTilt = 0.0f;
 uint32_t gLastPollMs = 0;
+uint32_t gLastWriteMs = 0;
 
+float clampDegF(float deg) { return deg < 0.0f ? 0.0f : (deg > 180.0f ? 180.0f : deg); }
 int clampDeg(int deg) { return deg < 0 ? 0 : (deg > 180 ? 180 : deg); }
 
-// Hobby servo pulse: ~500-2400 us maps to 0-180 deg (adjust the config if
-// your servos hit the mechanical stops earlier).
-uint32_t dutyForDeg(int deg) {
+// Hobby servo pulse: ~500-2400 us maps to 0-180 deg.
+uint32_t dutyForDegF(float deg) {
   const float pulseUs = float(cfg::kServoMinPulseUs) +
                         float(cfg::kServoMaxPulseUs - cfg::kServoMinPulseUs) * deg / 180.0f;
-  return uint32_t(pulseUs * ((1 << kDutyResolution) - 1) / 20000.0f);
+  return uint32_t(lroundf(pulseUs * float((1u << kDutyResolution) - 1u) / 20000.0f));
 }
 
-void writeServos() {
+void writeServos(bool force = false) {
   if (gPanAttached) {
-    ledc_set_duty(kMode, kPanChannel, dutyForDeg(gPanDeg));
-    ledc_update_duty(kMode, kPanChannel);
+    const uint32_t d = dutyForDegF(gPanDegF);
+    if (force || d != gLastPanDuty) {
+      gLastPanDuty = d;
+      ledc_set_duty(kMode, kPanChannel, d);
+      ledc_update_duty(kMode, kPanChannel);
+    }
   }
   if (gTiltAttached) {
-    ledc_set_duty(kMode, kTiltChannel, dutyForDeg(gTiltDeg));
-    ledc_update_duty(kMode, kTiltChannel);
+    const uint32_t d = dutyForDegF(gTiltDegF);
+    if (force || d != gLastTiltDuty) {
+      gLastTiltDuty = d;
+      ledc_set_duty(kMode, kTiltChannel, d);
+      ledc_update_duty(kMode, kTiltChannel);
+    }
   }
 }
 
@@ -89,6 +103,8 @@ void detach() {
     ledc_stop(kMode, kTiltChannel, 0);
     gTiltAttached = false;
   }
+  gLastPanDuty = UINT32_MAX;
+  gLastTiltDuty = UINT32_MAX;
 }
 
 }  // namespace
@@ -99,6 +115,7 @@ bool begin(bool settle) {
   if (!gPanAttached && !gTiltAttached) return false;
   gVelPan = gVelTilt = 0.0f;
   gLastPollMs = millis();
+  gLastWriteMs = gLastPollMs;
   home();
   if (settle) delay(300);  // let the servos reach home before streaming starts
   gRunning = true;
@@ -112,30 +129,54 @@ void end() {
 }
 
 bool running() { return gRunning; }
+bool moving() { return gRunning && (gVelPan != 0.0f || gVelTilt != 0.0f); }
 
 void setPan(int deg) {
-  gPanDeg = clampDeg(deg);
+  gPanDegF = float(clampDeg(deg));
   gVelPan = 0.0f;
   writeServos();
 }
 
 void setTilt(int deg) {
-  gTiltDeg = clampDeg(deg);
+  gTiltDegF = float(clampDeg(deg));
   gVelTilt = 0.0f;
   writeServos();
 }
 
-int pan() { return gPanDeg; }
-int tilt() { return gTiltDeg; }
-
-void home() {
-  gPanDeg = gTiltDeg = kHomeDeg;
+void setPanTilt(int panDeg, int tiltDeg) {
+  gPanDegF = float(clampDeg(panDeg));
+  gTiltDegF = float(clampDeg(tiltDeg));
+  gVelPan = gVelTilt = 0.0f;
   writeServos();
 }
 
+int pan() { return int(lroundf(gPanDegF)); }
+int tilt() { return int(lroundf(gTiltDegF)); }
+
+void home() {
+  gPanDegF = float(gHomePanDeg);
+  gTiltDegF = float(gHomeTiltDeg);
+  gVelPan = gVelTilt = 0.0f;
+  writeServos(true);
+}
+
+void setHome(int panDeg, int tiltDeg) {
+  gHomePanDeg = clampDeg(panDeg);
+  gHomeTiltDeg = clampDeg(tiltDeg);
+}
+
+int homePan() { return gHomePanDeg; }
+int homeTilt() { return gHomeTiltDeg; }
+
 void continuous(float panVel, float tiltVel) {
-  gVelPan = panVel;
-  gVelTilt = tiltVel;
+  gVelPan = panVel < -1.0f ? -1.0f : (panVel > 1.0f ? 1.0f : panVel);
+  gVelTilt = tiltVel < -1.0f ? -1.0f : (tiltVel > 1.0f ? 1.0f : tiltVel);
+  gLastPollMs = millis();
+}
+
+void stop() {
+  gVelPan = 0.0f;
+  gVelTilt = 0.0f;
 }
 
 void poll(uint32_t nowMs) {
@@ -143,13 +184,18 @@ void poll(uint32_t nowMs) {
   const uint32_t dt = nowMs - gLastPollMs;
   gLastPollMs = nowMs;
   if (gVelPan == 0.0f && gVelTilt == 0.0f) return;
+
   const float step = cfg::kPtzSpeedDegPerSec * float(dt) / 1000.0f;
-  gPanDeg = clampDeg(int(gPanDeg + gVelPan * step + (gVelPan > 0 ? 0.5f : -0.5f)));
-  gTiltDeg = clampDeg(int(gTiltDeg + gVelTilt * step + (gVelTilt > 0 ? 0.5f : -0.5f)));
-  // Arriving at a stop clamps the axis velocity too.
-  if ((gVelPan > 0 && gPanDeg == 180) || (gVelPan < 0 && gPanDeg == 0)) gVelPan = 0;
-  if ((gVelTilt > 0 && gTiltDeg == 180) || (gVelTilt < 0 && gTiltDeg == 0)) gVelTilt = 0;
-  writeServos();
+  gPanDegF = clampDegF(gPanDegF + gVelPan * step);
+  gTiltDegF = clampDegF(gTiltDegF + gVelTilt * step);
+
+  if ((gVelPan > 0.0f && gPanDegF >= 180.0f) || (gVelPan < 0.0f && gPanDegF <= 0.0f)) gVelPan = 0.0f;
+  if ((gVelTilt > 0.0f && gTiltDegF >= 180.0f) || (gVelTilt < 0.0f && gTiltDegF <= 0.0f)) gVelTilt = 0.0f;
+
+  if (nowMs - gLastWriteMs >= kServoRefreshMs || (gVelPan == 0.0f && gVelTilt == 0.0f)) {
+    gLastWriteMs = nowMs;
+    writeServos();
+  }
 }
 
 }  // namespace ptz

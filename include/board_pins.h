@@ -31,8 +31,8 @@ constexpr int kPclk = 22;
 namespace board {
 constexpr const char *kName = "AI-Thinker ESP32-CAM";
 constexpr int kFlashLed = 4;
-constexpr int kPanServo = 12;
-constexpr int kTiltServo = 13;
+constexpr int kPanServo = 14;
+constexpr int kTiltServo = 15;
 constexpr int kSccbI2cPort = -1;
 constexpr int kSccbSda = -1;
 constexpr int kSccbScl = -1;

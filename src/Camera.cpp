@@ -152,7 +152,8 @@ bool begin() {
   if (psram) {
     gFrameSize = settings::frameSize();
     c.frame_size = gFrameSize;
-    c.fb_count = cfg::kFrameBufferCount;
+    // Triple-buffering in PSRAM absorbs DMA/PSRAM SPI peaks without dropping EOI.
+    c.fb_count = cfg::kFrameBufferCount < 3 ? 3 : cfg::kFrameBufferCount;
     // The driver keeps refilling its buffers: grab() always gets a fresh frame.
     c.grab_mode = CAMERA_GRAB_LATEST;
   } else {
@@ -193,7 +194,7 @@ bool begin() {
   gLastInitError = ESP_OK;
   gRunning = true;
   log_i("camera ready: %s (%s), board %s, framesize %d, quality %d", sensorName(s->id.PID),
-        psram ? "PSRAM" : "internal", board::kName, int(c.frame_size), cfg::kJpegQuality);
+        psram ? "PSRAM" : "internal", board::kName, int(c.frame_size), c.jpeg_quality);
   return true;
 }
 

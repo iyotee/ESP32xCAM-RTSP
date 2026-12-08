@@ -1,6 +1,11 @@
 #include <unity.h>
 
+#include <cstring>
+#include <string>
+#include <vector>
+
 #include "HttpQuery.h"
+#include "MultipartStream.h"
 #include "TcpBudget.h"
 
 void setUp() {}
@@ -95,8 +100,63 @@ static void test_send_allowance_stays_stock_when_streams_share_the_heap() {
   TEST_ASSERT_EQUAL_size_t(5744, tcpbudget::sendAllowance(tcpbudget::kHeapFloor + 34 * 1024, 5744, 3));
 }
 
+static bool collectSink(const uint8_t *data, size_t len, void *ctx) {
+  auto *out = static_cast<std::vector<uint8_t> *>(ctx);
+  out->insert(out->end(), data, data + len);
+  return true;
+}
+
+static void test_header_value_is_case_insensitive_and_trimmed() {
+  const char *req =
+      "POST /onvif/ptz_service HTTP/1.1\r\n"
+      "content-length:   123 \t\r\n"
+      "SOAPAction: \"http://example.com/Move\"\r\n"
+      "Authorization: Basic YWRtaW46\r\n\r\n";
+  size_t n = 0;
+  const char *cl = httpquery::headerValue(req, "Content-Length", &n);
+  TEST_ASSERT_NOT_NULL(cl);
+  TEST_ASSERT_EQUAL_size_t(3, n);
+  TEST_ASSERT_EQUAL_MEMORY("123", cl, n);
+  const char *sa = httpquery::headerValue(req, "soapaction", &n);
+  TEST_ASSERT_NOT_NULL(sa);
+  TEST_ASSERT_EQUAL_STRING_LEN("\"http://example.com/Move\"", sa, n);
+  TEST_ASSERT_NULL(httpquery::headerValue(req, "X-Missing"));
+}
+
+static void test_multipart_upload_whole_and_byte_by_byte() {
+  const std::string payload = std::string("BIN\x00\r\n--FAKE\r\n--BND_X", 21) + "trailing-binary-data\r\n";
+  const std::string body =
+      "--BND123\r\n"
+      "Content-Disposition: form-data; name=\"firmware\"; filename=\"fw.bin\"\r\n"
+      "Content-Type: application/octet-stream\r\n\r\n" +
+      payload + "\r\n--BND123--\r\n";
+  const char *ct = "multipart/form-data; boundary=\"BND123\"";
+
+  webutil::MultipartUpload up;
+  TEST_ASSERT_TRUE(up.begin(ct, strlen(ct)));
+  std::vector<uint8_t> got;
+  TEST_ASSERT_TRUE(up.feed(reinterpret_cast<const uint8_t *>(body.data()), body.size(), collectSink, &got));
+  TEST_ASSERT_TRUE(up.finished());
+  TEST_ASSERT_EQUAL_size_t(payload.size(), got.size());
+  TEST_ASSERT_EQUAL_MEMORY(payload.data(), got.data(), payload.size());
+
+  // 1-byte chunks stress split headers and split closing boundary.
+  webutil::MultipartUpload slow;
+  TEST_ASSERT_TRUE(slow.begin("multipart/form-data; boundary=BND123", 36));
+  got.clear();
+  for (char c : body) {
+    const uint8_t b = static_cast<uint8_t>(c);
+    TEST_ASSERT_TRUE(slow.feed(&b, 1, collectSink, &got));
+  }
+  TEST_ASSERT_TRUE(slow.finished());
+  TEST_ASSERT_EQUAL_size_t(payload.size(), got.size());
+  TEST_ASSERT_EQUAL_MEMORY(payload.data(), got.data(), payload.size());
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_header_value_is_case_insensitive_and_trimmed);
+  RUN_TEST(test_multipart_upload_whole_and_byte_by_byte);
   RUN_TEST(test_send_allowance_spends_only_heap_above_the_floor);
   RUN_TEST(test_send_allowance_never_goes_below_the_stock_window);
   RUN_TEST(test_send_allowance_skips_dribbles_beyond_the_stock_window);

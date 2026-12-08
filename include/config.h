@@ -51,7 +51,7 @@ constexpr size_t kRtpMaxPayload = 1400;
 // ---- TCP video sockets --------------------------------------------------------
 // Extra send-buffer bytes granted to each video connection (0 = lwIP default of
 // 5744 B only). Runtime override: /settings?tcpbuf=N. See net/TcpTuning.h.
-constexpr uint16_t kTcpExtraSndBuf = 0;
+constexpr uint16_t kTcpExtraSndBuf = 8616;
 
 // ---- Stream protection --------------------------------------------------------
 // RTSP is served without authentication; the web UI/API can require HTTP Basic

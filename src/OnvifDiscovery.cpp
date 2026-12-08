@@ -93,11 +93,8 @@ bool begin() {
     return false;
   }
 
-  // Join 239.255.255.250 on the STA interface.
-  ip_mreq mreq = {};
-  mreq.imr_multiaddr.s_addr = htonl(kMulticastAddr);
-  mreq.imr_interface.s_addr = WiFi.localIP();
-  setsockopt(gFd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+  // Join 239.255.255.250 on the STA interface if already connected.
+  onWifiUp();
 
   // Stable suffix from the MAC for the UUID/URN.
   uint8_t mac[6];
@@ -107,6 +104,18 @@ bool begin() {
   log_i("WS-Discovery listening on UDP %u", unsigned(kPort));
   return true;
 }
+
+void onWifiUp() {
+  if (gFd < 0 || WiFi.localIP() == IPAddress(0, 0, 0, 0)) return;
+  ip_mreq mreq = {};
+  mreq.imr_multiaddr.s_addr = htonl(kMulticastAddr);
+  mreq.imr_interface.s_addr = WiFi.localIP();
+  // Drop first in case the STA IP changed on reconnect, then re-add.
+  setsockopt(gFd, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+  setsockopt(gFd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq));
+}
+
+int fd() { return gFd; }
 
 void poll() {
   if (gFd < 0) return;

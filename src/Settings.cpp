@@ -35,31 +35,47 @@ String loadString(const char *key, const String &fallback) {
   return v.length() != 0 ? v : fallback;
 }
 
+void putU8(const char *k, uint8_t v) {
+  if (!prefs.isKey(k) || prefs.getUChar(k, uint8_t(v ^ 0xFFu)) != v) prefs.putUChar(k, v);
+}
+void putI8(const char *k, int8_t v) {
+  if (!prefs.isKey(k) || prefs.getChar(k, int8_t(v ^ 0xFF)) != v) prefs.putChar(k, v);
+}
+void putU16(const char *k, uint16_t v) {
+  if (!prefs.isKey(k) || prefs.getUShort(k, uint16_t(v ^ 0xFFFFu)) != v) prefs.putUShort(k, v);
+}
+void putFlag(const char *k, bool v) {
+  if (!prefs.isKey(k) || prefs.getBool(k, !v) != v) prefs.putBool(k, v);
+}
+void putStr(const char *k, const String &v) {
+  if (!prefs.isKey(k) || prefs.getString(k, "") != v) prefs.putString(k, v);
+}
+
 void save() {
-  prefs.putUChar("fs", uint8_t(gFrameSize));
-  prefs.putUChar("jq", uint8_t(gJpegQuality));
-  prefs.putUShort("rport", gRtspPort);
-  prefs.putString("path", gRtspPath);
-  prefs.putUShort("tcpbuf", gTcpExtra);
-  prefs.putChar("ppan", int8_t(gPanPin));
-  prefs.putChar("ptilt", int8_t(gTiltPin));
-  prefs.putBool("auth", gAuthHttp);
-  prefs.putBool("authhttp", gAuthHttp);
-  prefs.putString("user", gUser);
-  prefs.putString("pass", gPass);
-  prefs.putUChar("flip", uint8_t(gImage.flipV | (gImage.flipH << 1)));
-  prefs.putChar("bri", gImage.brightness);
-  prefs.putChar("con", gImage.contrast);
-  prefs.putChar("sat", gImage.saturation);
-  prefs.putChar("shr", gImage.sharpness);
-  prefs.putChar("fx", gImage.effect);
-  prefs.putBool("awb", gImage.awb);
-  prefs.putBool("awbg", gImage.awbGain);
-  prefs.putBool("aec", gImage.aec);
-  prefs.putBool("agc", gImage.agc);
-  prefs.putChar("ael", gImage.aeLevel);
-  prefs.putUShort("expo", gImage.exposure);
-  prefs.putUChar("gain", gImage.gain);
+  putU8("fs", uint8_t(gFrameSize));
+  putU8("jq", uint8_t(gJpegQuality));
+  putU16("rport", gRtspPort);
+  putStr("path", gRtspPath);
+  putU16("tcpbuf", gTcpExtra);
+  putI8("ppan", int8_t(gPanPin));
+  putI8("ptilt", int8_t(gTiltPin));
+  putFlag("auth", gAuthHttp);
+  putFlag("authhttp", gAuthHttp);
+  putStr("user", gUser);
+  putStr("pass", gPass);
+  putU8("flip", uint8_t(gImage.flipV | (gImage.flipH << 1)));
+  putI8("bri", gImage.brightness);
+  putI8("con", gImage.contrast);
+  putI8("sat", gImage.saturation);
+  putI8("shr", gImage.sharpness);
+  putI8("fx", gImage.effect);
+  putFlag("awb", gImage.awb);
+  putFlag("awbg", gImage.awbGain);
+  putFlag("aec", gImage.aec);
+  putFlag("agc", gImage.agc);
+  putI8("ael", gImage.aeLevel);
+  putU16("expo", gImage.exposure);
+  putU8("gain", gImage.gain);
 }
 
 // A GPIO is off-limits when the camera module or board fixtures already own
@@ -256,8 +272,21 @@ void setCredentials(const String &user, const String &pass) {
   save();
 }
 
+void escapeJsonStr(const char *s, char *out, size_t cap) {
+  if (cap == 0) return;
+  size_t o = 0;
+  for (; *s != '\0' && o + 2 < cap; ++s) {
+    if (*s == '"' || *s == '\\') out[o++] = '\\';
+    out[o++] = *s;
+  }
+  out[o] = '\0';
+}
+
 size_t exportJson(char *out, size_t cap) {
   const ImageCtl &im = gImage;
+  char eu[64], ep[112];
+  escapeJsonStr(gUser.c_str(), eu, sizeof(eu));
+  escapeJsonStr(gPass.c_str(), ep, sizeof(ep));
   return size_t(snprintf(out, cap,
                           "{\"frameSize\":%d,\"quality\":%d,\"rtspPort\":%u,\"rtspPath\":\"%s\","
                           "\"auth\":%s,\"authHttp\":%s,\"authRtsp\":false,\"user\":\"%s\",\"pass\":\"%s\","
@@ -269,7 +298,7 @@ size_t exportJson(char *out, size_t cap) {
                           int(gFrameSize), gJpegQuality, unsigned(gRtspPort), gRtspPath.c_str(),
                           gAuthHttp ? "true" : "false",
                           gAuthHttp ? "true" : "false",
-                          gUser.c_str(), gPass.c_str(),
+                          eu, ep,
                           gPanPin, gTiltPin, unsigned(gTcpExtra), im.flipV ? "true" : "false",
                           im.flipH ? "true" : "false", int(im.brightness), int(im.contrast),
                           int(im.saturation), int(im.sharpness), int(im.effect),
@@ -289,7 +318,7 @@ std::string_view jsonValue(const char *js, size_t len, const char *key) {
   for (size_t i = 0; i + pn + 1 < len; ++i) {
     if (memcmp(js + i, pat, pn) != 0) continue;
     size_t j = i + pn;
-    while (j < len && (js[j] == ' ' || js[j] == ':')) ++j;
+    while (j < len && (js[j] == ' ' || js[j] == '\t' || js[j] == '\r' || js[j] == '\n' || js[j] == ':')) ++j;
     if (j >= len) return {};
     if (js[j] == '"') {
       const char *s = js + j + 1;
